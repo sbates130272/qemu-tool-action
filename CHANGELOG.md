@@ -7,6 +7,21 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+### Added
+
+- `kernel-url` with `kernel-sha256`, or `kernel-debs`, and `kernel-release`
+  boot the guests on a kernel of your own. The inputs become the fleet's
+  `<bake-kernel-*>` elements; `qemu-tool quick-start up` then installs the
+  kernel into a copy of the guest image, building the image's drivers
+  (amdgpu, the RDMA NIC, P4 and SDXI) for it, and the guests are overlays
+  of that copy. The step fails unless every guest reports that release
+  from `uname -r`. It needs a qemu-tool that has `<bake-kernel-url>`, and
+  a qemu-minimal checkout for the playbook: the one `qemu-tool-ref`
+  fetched, the tree `qemu-tool-source` is in, or else the tag of the
+  installed release, which the action fetches. `setup-host` installs
+  `qemu-system-x86` for the one boot that runs outside the stack's
+  containers. Not run against a runner yet.
+
 ## [2.2.0] - 2026-11-23
 
 qemu-tool 3 by default, and four things a downstream CI asked for: a

@@ -162,6 +162,126 @@ class Overlay(unittest.TestCase):
             qta.overlay_elements()
 
 
+SHA = "99a4ef251b048d744d82f5d561442359a7fd73c24c64b4053af2ee631205d59a"  # pre-commit: ignore
+URL = "https://example.com/k/kernel-1.tar"
+
+
+class Kernel(unittest.TestCase):
+    """kernel-url, kernel-sha256, kernel-debs and kernel-release."""
+
+    def test_nothing_asked_for_is_no_elements(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(qta.kernel_elements(), {})
+
+    def test_a_url_becomes_the_three_elements(self):
+        with inputs(kernel_url=URL, kernel_sha256=SHA,
+                    kernel_release="7.2.6-dmabuf"):
+            self.assertEqual(qta.kernel_elements(), {
+                "bake-kernel-url": URL, "bake-kernel-sha256": SHA,
+                "bake-kernel-release": "7.2.6-dmabuf"})
+
+    def test_a_directory_is_resolved_against_the_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            debs = Path(tmp) / "out"
+            debs.mkdir()
+            (debs / "linux-image-7.2.6-x_1_amd64.deb").write_text("")
+            with inputs(kernel_debs="out", kernel_release="7.2.6-x"):
+                elements = qta.kernel_elements(Path(tmp))
+            self.assertEqual(elements, {
+                "bake-kernel-debs": str(debs.resolve()),
+                "bake-kernel-release": "7.2.6-x"})
+
+    def test_each_mistake_is_refused_before_anything_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = (
+                dict(kernel_url=URL, kernel_release="7.2.6-x"),
+                dict(kernel_url=URL, kernel_sha256="abc",
+                     kernel_release="7.2.6-x"),
+                dict(kernel_url=URL, kernel_sha256=SHA),
+                dict(kernel_url=URL, kernel_sha256=SHA, kernel_debs="d",
+                     kernel_release="7.2.6-x"),
+                dict(kernel_release="7.2.6-x"),
+                dict(kernel_sha256=SHA),
+                dict(kernel_url="ftp://x/k.tar", kernel_sha256=SHA,
+                     kernel_release="7.2.6-x"),
+                dict(kernel_url=URL, kernel_sha256=SHA,
+                     kernel_release="7.2.6 x"),
+                dict(kernel_debs="absent", kernel_release="7.2.6-x"),
+                dict(kernel_debs=".", kernel_sha256=SHA,
+                     kernel_release="7.2.6-x"),
+                # A directory with no kernel image in it.
+                dict(kernel_debs=".", kernel_release="7.2.6-x"),
+            )
+            for case in cases:
+                with self.subTest(case=case), inputs(**case), \
+                        self.assertRaises(qta.Failure):
+                    qta.kernel_elements(Path(tmp))
+
+    def test_the_inputs_are_declared(self):
+        action = (Path(qta.__file__).parent / "action.yml").read_text()
+        for name, element in qta._KERNEL_INPUTS:
+            self.assertIn(f"\n  {name}:\n", action)
+            self.assertTrue(element.startswith("bake-kernel-"))
+
+    def test_the_checkout_is_the_one_the_install_came_from(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "qemu-minimal"
+            (tree / "ansible" / "playbooks").mkdir(parents=True)
+            (tree / "ansible" / "playbooks" / "vm-rocm-golden.yml").write_text("")
+            (tree / "qemu").mkdir()
+            yes = mock.Mock(returncode=0, stdout="True\n")
+            with mock.patch.object(qta, "quiet", return_value=yes), \
+                    mock.patch.object(qta, "fetch_ref") as fetch:
+                tool = {"python": "python3", "version": "3.1.0",
+                        "checkout": str(tree), "source": ""}
+                self.assertEqual(qta.kernel_checkout(tool, Path(tmp)), tree)
+                tool = {"python": "python3", "version": "3.1.0",
+                        "checkout": "", "source": str(tree / "qemu")}
+                self.assertEqual(qta.kernel_checkout(tool, Path(tmp)),
+                                 tree.resolve())
+                fetch.assert_not_called()
+
+    def test_a_release_from_pypi_fetches_its_own_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "fetched"
+            (tree / "ansible" / "playbooks").mkdir(parents=True)
+            (tree / "ansible" / "playbooks" / "vm-rocm-golden.yml").write_text("")
+            yes = mock.Mock(returncode=0, stdout="True\n")
+            with mock.patch.object(qta, "quiet", return_value=yes), \
+                    mock.patch.object(qta, "fetch_ref",
+                                      return_value=(tree, "abc")) as fetch:
+                tool = {"python": "python3", "version": "3.1.0",
+                        "checkout": "", "source": ""}
+                self.assertEqual(qta.kernel_checkout(tool, Path(tmp)), tree)
+                fetch.assert_called_once_with(Path(tmp), "v3.1.0")
+
+    def test_a_qemu_tool_without_the_element_is_refused(self):
+        no = mock.Mock(returncode=0, stdout="False\n")
+        with mock.patch.object(qta, "quiet", return_value=no), \
+                self.assertRaises(qta.Failure) as stop:
+            qta.kernel_checkout({"python": "python3", "version": "3.0.0",
+                                 "checkout": "", "source": ""}, Path("/tmp"))
+        self.assertIn("<bake-kernel-url>", str(stop.exception))
+
+    def test_a_guest_on_another_kernel_fails_the_step(self):
+        manifest = [{"name": "g-1"}, {"name": "g-2"}]
+        answers = iter([mock.Mock(returncode=0, stdout="7.2.6-dmabuf\n"),
+                        mock.Mock(returncode=0, stdout="7.2.6-070206-generic\n")])
+        with mock.patch.object(qta, "ssh_base", return_value=["ssh"]), \
+                mock.patch.object(qta, "bounded",
+                                  side_effect=lambda *a, **k: next(answers)), \
+                mock.patch.object(qta, "say"), \
+                self.assertRaises(qta.Failure) as stop:
+            qta.check_kernels(manifest, "7.2.6-dmabuf")
+        self.assertIn("g-2 runs 7.2.6-070206-generic", str(stop.exception))
+        self.assertEqual(manifest[0]["kernel"], "7.2.6-dmabuf")
+
+    def test_quick_start_is_given_the_checkout(self):
+        source = Path(qta.__file__).read_text()
+        self.assertIn('command += ["--repo-root", str(checkout)]', source)
+        self.assertIn('check_kernels(manifest, state["kernel"])', source)
+
+
 class InstallSource(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -957,6 +1077,7 @@ class Plumbing(unittest.TestCase):
         source = (root / "qemu_tool_action.py").read_text()
         used = set(re.findall(r'(?:inp|flag|lines_of|whole_number|existing)\(\s*"([a-z-]+)"', source))
         used |= {"run", "vm-count", "vcpus", "vmem"}  # read raw; in a loop
+        used |= {name for name, _ in qta._KERNEL_INPUTS}  # in a loop
         self.assertEqual(declared, used)
 
 

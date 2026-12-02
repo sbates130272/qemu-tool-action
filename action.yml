@@ -106,6 +106,30 @@ inputs:
       `vm-nvme: 2`. Applied last. Elements with structure, such as a
       <devices> block, go in a file named by xml or xml-overlay.
     required: false
+  kernel-url:
+    description: >-
+      Boot the guests on a kernel of your own: the URL of a tar file
+      holding a linux-image and a linux-headers .deb, as the kernel tree's
+      `bindeb-pkg` makes them. Needs kernel-sha256 and kernel-release. The
+      first run with a kernel installs it into a copy of the guest image
+      and builds the image's drivers for it, which takes 15 to 30 minutes;
+      see "A kernel of your own" in the README. Needs a qemu-tool that has
+      <bake-kernel-url>.
+    required: false
+  kernel-sha256:
+    description: The sha256 of the kernel-url file, 64 hexadecimal digits.
+    required: false
+  kernel-debs:
+    description: >-
+      In place of kernel-url: a directory on the runner, relative to the
+      workspace, holding the linux-image and linux-headers .deb files of a
+      kernel this job built. Needs kernel-release.
+    required: false
+  kernel-release:
+    description: >-
+      The `uname -r` the kernel boots as, e.g. 7.2.6-dmabuf. The step
+      fails unless every guest comes up on it.
+    required: false
   size-from-host:
     description: >-
       Derive guest vCPUs and RAM from the runner. auto (default): only when
