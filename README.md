@@ -282,7 +282,6 @@ carries built for it:
 ```yaml
 - uses: sbates130272/qemu-tool-action@v2
   with:
-    qemu-tool-ref: main
     kernel-url: https://example.com/kernels/kernel-7.2.6.tar
     kernel-sha256: SHA256_OF_THE_TAR_FILE     # 64 hexadecimal digits
     kernel-release: 7.2.6-dmabuf
@@ -295,7 +294,6 @@ or, for a kernel the job itself built:
 - run: make -C linux -j"$(nproc)" bindeb-pkg LOCALVERSION=-mine
 - uses: sbates130272/qemu-tool-action@v2
   with:
-    qemu-tool-ref: main
     kernel-debs: .          # where bindeb-pkg left the .deb files
     kernel-release: 7.2.6-mine
 ```
@@ -321,8 +319,8 @@ What happens, and what it needs:
 - **The kernel version** has to be the one the guest image's drivers are
   built from, 7.2 today: the same major and minor, any patches or local
   version. Another version is refused before the kernel is downloaded.
-- **qemu-tool** has to know `<bake-kernel-url>`; a release that does not
-  is refused. The playbook comes from a qemu-minimal checkout: the one
+- **qemu-tool** has to be 3.1.0 or later, the first release that knows
+  `<bake-kernel-url>`; an older one is refused. The default gives it. The playbook comes from a qemu-minimal checkout: the one
   `qemu-tool-ref` fetched, the tree `qemu-tool-source` is in, or the tag
   of the installed release, fetched for this.
 - **The runner** needs KVM, Docker for the stack as always, and
@@ -636,7 +634,7 @@ All are optional.
 
 | Output | |
 | --- | --- |
-| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`. |
+| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`, and `kernel` (what `uname -r` said) when a kernel was asked for. |
 | `vm-names`, `vm-count` | Guest names, space separated; and how many. |
 | `ssh-config` | An ssh config naming every guest, by its name, by `vm1`, `vm2`, ... and by your `ssh-aliases`. |
 | `inventory` | An Ansible inventory of the guests. |

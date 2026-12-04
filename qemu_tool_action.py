@@ -803,8 +803,8 @@ def kernel_checkout(tool: dict, base: Path) -> Path:
     known = quiet([tool["python"], "-c", _KERNEL_KNOWN])
     if known.returncode != 0 or known.stdout.strip() != "True":
         raise Failure(f"qemu-tool {tool['version']} cannot install a kernel "
-                      "into the guests: it has no <bake-kernel-url>. Use a "
-                      "newer release, or qemu-tool-ref.")
+                      "into the guests: it has no <bake-kernel-url>. Use "
+                      "3.1.0 or later, or qemu-tool-ref.")
     candidates = []
     if tool.get("checkout"):
         candidates.append(Path(tool["checkout"]))

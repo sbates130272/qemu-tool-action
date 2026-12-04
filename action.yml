@@ -113,8 +113,8 @@ inputs:
       `bindeb-pkg` makes them. Needs kernel-sha256 and kernel-release. The
       first run with a kernel installs it into a copy of the guest image
       and builds the image's drivers for it, which takes 15 to 30 minutes;
-      see "A kernel of your own" in the README. Needs a qemu-tool that has
-      <bake-kernel-url>.
+      see "A kernel of your own" in the README. Needs qemu-tool 3.1.0 or
+      later.
     required: false
   kernel-sha256:
     description: The sha256 of the kernel-url file, 64 hexadecimal digits.
