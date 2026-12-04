@@ -161,6 +161,8 @@ jobs:
             version: 2.1.0
           - ref: v3.0.0
             version: 3.0.0
+          - ref: v3.1.0
+            version: 3.1.0
     steps:
       - uses: actions/checkout@v7
 
@@ -560,5 +562,81 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: fleet-logs-two
+          path: ${{ steps.down.outputs.logs-dir }}
+          if-no-files-found: ignore
+
+  # A kernel of the caller's: the one job that runs the kernel inputs for
+  # real. The published guest image boots 7.2.6-dmabuf; this is another
+  # build of the same kernel version, so the step passes only if the
+  # kernel was installed and the image's drivers were built for it. The
+  # install is a boot of the guest image on the runner and an uncached
+  # build of amdgpu, which is most of the job's time.
+  boot-kernel:
+    name: Boot one guest on a kernel of the caller's
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      # The pulled image, the copy the kernel goes into and the guest's
+      # overlay are about 16 GiB together.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: up
+        id: fleet
+        uses: ./
+        with:
+          stack-name: kernel
+          xml-overlay: examples/overlay-one-guest.xml
+          kernel-url: https://github.com/sbates130272/kernel-tools/releases/download/linux-7.2.6-dmabuf2-b1/linux-7.2.6-dmabuf2-b1.tar
+          kernel-sha256: b1c8ea13234f7d36b05a0b0db18bbaa1488b03dbc3ce2e7f31d3cadd4cdf4a69  # pre-commit: ignore
+          kernel-release: 7.2.6-dmabuf2
+          wait-for: rdma
+          gpu: required
+          diagnostics: true
+          stack-timeout: 5400
+          run: |
+            set -x
+            [ "$(uname -r)" = 7.2.6-dmabuf2 ]
+            # One kernel, and it is the one that was handed in.
+            [ "$(ls /lib/modules | wc -l)" = 1 ]
+            # The image's drivers, built for it.
+            for m in amdgpu ionic ionic_rdma ernic_p4 sdxi_char; do
+              modinfo -n "$m" | grep -F "/lib/modules/$(uname -r)/"
+            done
+            sudo dkms status | grep -F "$(uname -r)"
+            ibv_devinfo -v -d "$QT_RDMA_DEVICE" | grep PORT_ACTIVE
+            ibv_devinfo -v -d "$QT_RDMA_DEVICE" | awk '/max_srq:/ { exit !($2 > 0) }'
+            test -e /dev/kfd
+
+      - name: The manifest says which kernel the guest runs
+        env:
+          MANIFEST: ${{ steps.fleet.outputs.vm-manifest }}
+        run: |
+          set -eu
+          echo "$MANIFEST" | python3 -c '
+          import json, sys
+          m = json.load(sys.stdin)
+          assert len(m) == 1 and m[0]["kernel"] == "7.2.6-dmabuf2", m
+          assert m[0]["gpu"] == "loaded", m'
+          qemu-tool --version | grep -E '^qemu-tool 3\.'
+
+      - name: down
+        id: down
+        if: always() && steps.fleet.outputs.stack-dir != ''
+        uses: ./
+        with:
+          operation: down
+          stack-name: kernel
+
+      - name: Upload logs
+        if: always() && steps.down.outputs.logs-dir != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-logs-kernel
           path: ${{ steps.down.outputs.logs-dir }}
           if-no-files-found: ignore
