@@ -23,6 +23,12 @@ that follow the newest matching release.
   containers. CI boots one guest on kernel-tools' `7.2.6-dmabuf2` this
   way (`boot-kernel`).
 
+### Fixed
+
+- A fleet whose guests have roles, which is qemu-tool 3.1's `storage`
+  flavor, was read as twice as many guests as it has: its inventory names
+  each guest again under a group for its role.
+
 ### Changed
 
 - CI installs from the `v3.1.0` tag of qemu-minimal as well as `v2.1.0`

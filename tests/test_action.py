@@ -82,6 +82,16 @@ class Inventory(unittest.TestCase):
         _, hosts = qta.parse_inventory(INVENTORY)
         self.assertNotIn("fleet_guest_prefix", [h["name"] for h in hosts])
 
+    def test_a_guest_named_again_under_its_role_group_is_one_guest(self):
+        """qemu-tool 3.1's storage fleet: fleet_client and fleet_server."""
+        text = INVENTORY + (
+            "    fleet_client:\n      hosts:\n        rocm-golden-1:\n"
+            "    fleet_server:\n      hosts:\n        rocm-golden-2:\n")
+        _, hosts = qta.parse_inventory(text)
+        self.assertEqual([h["name"] for h in hosts],
+                         ["rocm-golden-1", "rocm-golden-2"])
+        self.assertEqual([h["ansible_port"] for h in hosts], ["2222", "2223"])
+
     def test_every_nic_of_a_guest(self):
         _, hosts = qta.parse_inventory(INVENTORY_MULTI_NIC)
         self.assertEqual(len(hosts), 1)

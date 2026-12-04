@@ -1050,8 +1050,12 @@ def parse_inventory(text: str) -> tuple[dict[str, str], list[dict]]:
                 shared[key] = value
             continue
         if indent == hosts_indent + 2:
-            current = {"name": key, "nics": [], "nic_ips": []}
-            hosts.append(current)
+            # A fleet whose guests have roles names each guest again under
+            # a group for its role. It is still one guest.
+            current = next((h for h in hosts if h["name"] == key), None)
+            if current is None:
+                current = {"name": key, "nics": [], "nic_ips": []}
+                hosts.append(current)
         elif current is not None:
             if stripped.startswith("- "):
                 current["nics"].append({})
