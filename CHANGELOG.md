@@ -7,6 +7,15 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-08
+
+A kernel of your own in the guests, roles for qemu-tool 3.1's `storage`
+flavor, and three fixes.
+
+**If you use `flavor: storage`, upgrade.** 2.2.0 reads that fleet as four
+guests when it has two; see the last entry under Fixed. The default
+qemu-tool range is unchanged and now resolves to 3.1.0.
+
 ### Added
 
 - `kernel-url` with `kernel-sha256`, or `kernel-debs`, and `kernel-release`
@@ -22,7 +31,6 @@ that follow the newest matching release.
   `qemu-system-x86` for the one boot that runs outside the stack's
   containers. CI boots one guest on kernel-tools' `7.2.6-dmabuf2` this
   way (`boot-kernel`).
-
 - Roles, for a fleet whose guests have them, which is qemu-tool 3.1's
   `storage` flavor (`client` and `server`): `run-on` takes a role, each
   `vm-manifest` entry and the `inventory` output have `role`, the summary
@@ -50,11 +58,10 @@ that follow the newest matching release.
   and `v3.0.0`. The default range, `>=2.1,<4`, is unchanged and now
   resolves to 3.1.0.
 - The README has badges, one of them the range of qemu-tool this release
-  drives, a list of its contents, a picture of the step
-  summary and a "Help" section.
-  "Migrating from v1" moved to `docs/migrating-from-v1.md` and
-  "Development" to `CONTRIBUTING.md`. New: `SECURITY.md`, an issue form
-  and a pull request template.
+  drives, a list of its contents, a picture of the step summary and a
+  "Help" section. "Migrating from v1" moved to
+  `docs/migrating-from-v1.md` and "Development" to `CONTRIBUTING.md`.
+  New: `SECURITY.md`, an issue form and a pull request template.
 - CI pins the actions it uses to commits and `actionlint` to a release,
   and a scheduled run that fails opens an issue, or adds to the open one.
   `zizmor` reads the workflows in the lint job; for it, the checkouts no
@@ -293,7 +300,8 @@ that stays on `@v1` has to set `qemu-tool-version` to a 1.x release. See
 Initial release: a composite action wrapping the `qemu-tool` 1.x `gen-vm`,
 `run-vm`, `compose` and `gen-compose` subcommands.
 
-[Unreleased]: https://github.com/sbates130272/qemu-tool-action/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/sbates130272/qemu-tool-action/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/sbates130272/qemu-tool-action/compare/v1.0.0...v2.0.0
