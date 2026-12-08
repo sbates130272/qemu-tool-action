@@ -15,7 +15,9 @@ inputs:
       optionally copy files in and run a script; the fleet is torn down when
       the job ends. install: install qemu-tool and prepare the host, nothing
       else. exec: copy files into, or run a script on, the guests an earlier
-      up step booted. command: run one qemu-tool command line (args). down:
+      up step booted. test: run `qemu-tool quick-start test`, the tests
+      qemu-tool has for the fleet's flavor, on the guests an earlier up
+      step booted. command: run one qemu-tool command line (args). down:
       collect logs and tear the fleet down now.
     required: false
     default: up
@@ -63,6 +65,16 @@ inputs:
       runner you have prepared yourself.
     required: false
     default: 'true'
+  run-as:
+    description: >-
+      For a job that runs as root, which a container job does: the numeric
+      uid to run qemu-tool as, e.g. 1000, so that the stack's containers
+      run as that account and not as root. The uid is used if the image
+      has it and created if not, joins the groups that own the Docker
+      socket and /dev/kvm, and is given the directories the fleet is
+      written to. Host setup still runs as root. Default: the job's own
+      user.
+    required: false
   oras-version:
     description: oras release installed when the runner has none, or one older than 1.3.4.
     required: false
@@ -246,8 +258,9 @@ inputs:
     required: false
   extra-args:
     description: >-
-      Further flags for `qemu-tool quick-start up`. A relative path given
-      to one of its file or directory flags is taken against the workspace.
+      Further flags for `qemu-tool quick-start up`, or with operation: test
+      for `quick-start test`, e.g. --sdxi-test. A relative path given to
+      one of its file or directory flags is taken against the workspace.
     required: false
 
   # ── Where things go ───────────────────────────────────────────────────
@@ -311,7 +324,12 @@ inputs:
 
   # ── operation: command ────────────────────────────────────────────────
   args:
-    description: 'The qemu-tool command line, without `qemu-tool`. E.g. `gen-compose --xml fleet.xml --output-dir out`.'
+    description: >-
+      The qemu-tool command line, without `qemu-tool`. E.g. `gen-compose
+      --xml fleet.xml --output-dir out`. A `quick-start` or `compose`
+      command after an up step is given that fleet's --xml layers,
+      --stack-dir, --key-dir, --images and --in-network, unless the line
+      names a fleet or a stack itself.
     required: false
 
 outputs:
@@ -343,6 +361,10 @@ outputs:
     description: Where container and guest logs are written at teardown.
   fetch-dir:
     description: Where `fetch` puts what it copies out, one directory per guest.
+  report-dir:
+    description: With operation test, the directory holding the report of the tests, index.md.
+  artifacts-dir:
+    description: With operation test, the directory holding what each test wrote, one file per guest.
   fleet-xml:
     description: >-
       The fleet XML layers the fleet was booted from, lowest first, one

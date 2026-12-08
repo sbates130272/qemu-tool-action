@@ -315,6 +315,13 @@ jobs:
           qemu-tool ssh "$NAMES" -- true
           qemu-tool compose ps
 
+      # `compose ps` with no --stack-dir: the action says which stack.
+      - name: command is given the job's fleet
+        uses: ./
+        with:
+          operation: command
+          args: compose ps --services
+
       # The qemu-tool inside the stack's containers is the runner's, built
       # from the tree the action placed, not a release pulled from PyPI.
       - name: The containers run the runner's qemu-tool
@@ -543,6 +550,25 @@ jobs:
               || { echo "::error::$alias: no active RDMA port, or not $address"; exit 1; }
           done < "$RUNNER_TEMP/aliases"
 
+      # qemu-tool's own tests of the fleet: ib_send_bw between the guests
+      # and fio on each one's NVMe, from the playbooks of the release that
+      # booted it.
+      - name: test
+        id: test
+        uses: ./
+        with:
+          operation: test
+
+      - name: The tests passed and left a report
+        env:
+          REPORT: ${{ steps.test.outputs.report-dir }}
+          ARTIFACTS: ${{ steps.test.outputs.artifacts-dir }}
+        run: |
+          set -eu
+          cat "$REPORT/index.md"
+          grep -q 'Status: \*\*pass\*\*' "$REPORT/index.md"
+          ls "$ARTIFACTS"
+
       - name: down
         id: down
         if: always() && steps.fleet.outputs.stack-dir != ''
@@ -583,6 +609,242 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleet-logs-two
+          path: ${{ steps.down.outputs.logs-dir }}
+          if-no-files-found: ignore
+
+  # The storage flavor: the one shipped fleet whose guests are not alike,
+  # and the one job with more than one RDMA device in a guest. The client
+  # has three NICs, of which only the first is on the mesh; the server has
+  # none of the client's GPU and 24 NVMe drives.
+  boot-storage:
+    name: Boot the storage flavor
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: up
+        id: fleet
+        uses: ./
+        with:
+          flavor: storage
+          wait-for: rdma
+          diagnostics: true
+          stack-timeout: 1800
+          run: |
+            set -x
+            [ "$QT_VM_COUNT" = 2 ]
+            ibv_devinfo -d "$QT_RDMA_DEVICE" | grep PORT_ACTIVE
+            # The device the action names is the one on the mesh: its
+            # netdev carries the guest's address.
+            netdev=$(ls "/sys/class/infiniband/$QT_RDMA_DEVICE/device/net" | head -n1)
+            ip -4 -o addr show dev "$netdev" | grep -qw "$QT_RDMA_IP"
+            case "$QT_VM_ROLE" in
+              client)
+                [ "$(ls /sys/class/infiniband | wc -l)" -ge 3 ]
+                test -e /dev/kfd
+                [ "$QT_ROLE_CLIENT_NAMES" = "$QT_VM_NAME" ]
+                ping -c 3 -W 5 "$QT_ROLE_SERVER_RDMA_IPS"
+                ;;
+              server)
+                [ "$(ls /sys/class/infiniband | wc -l)" = 1 ]
+                [ "$(ls /dev/nvme*n1 | wc -l)" -ge 24 ]
+                [ "$QT_ROLE_SERVER_NAMES" = "$QT_VM_NAME" ]
+                ;;
+              *)
+                echo "no role: $QT_VM_ROLE"; exit 1
+                ;;
+            esac
+
+      - name: The outputs name each guest's role
+        env:
+          MANIFEST: ${{ steps.fleet.outputs.vm-manifest }}
+        run: |
+          set -eu
+          echo "$MANIFEST" | python3 -c '
+          import json, sys
+          m = json.load(sys.stdin)
+          assert [vm["role"] for vm in m] == ["client", "server"], m
+          assert [vm["name"] for vm in m] == ["storage-client-1", "storage-server-1"], m
+          assert len(m[0]["nics"]) == 3 and len(m[1]["nics"]) == 1, m
+          for vm in m:
+              assert vm["rdma_device"] and vm["rdma_ip"], vm'
+
+      - name: exec, on the server only
+        uses: ./
+        with:
+          operation: exec
+          run-on: server
+          run: |
+            [ "$QT_VM_ROLE" = server ]
+            touch ~/ran-on-the-server
+
+      - name: Only the server ran it
+        run: |
+          set -eu
+          ssh -F "$QEMU_TOOL_SSH_CONFIG" storage-server-1 test -f ran-on-the-server
+          if ssh -F "$QEMU_TOOL_SSH_CONFIG" storage-client-1 test -f ran-on-the-server; then
+            echo "::error::run-on: server ran on the client"; exit 1
+          fi
+
+      - name: down
+        id: down
+        if: always() && steps.fleet.outputs.stack-dir != ''
+        uses: ./
+        with:
+          operation: down
+
+      - name: Upload logs
+        if: always() && steps.down.outputs.logs-dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fleet-logs-storage
+          path: ${{ steps.down.outputs.logs-dir }}
+          if-no-files-found: ignore
+
+  # A container job, booting: the image and the four options the README
+  # gives, and `run-as`, so that qemu-tool is not root and the stack's
+  # containers are not either. The job container joins the stack's network
+  # and reaches the guest there.
+  boot-container:
+    name: Boot one guest from a container job, not as root
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: docker.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-sbates-fork:20261112.gdca6903-qemu.4cb9698-vfu.3719c3a
+      options: >-
+        --device /dev/kvm
+        --pid=host
+        -v /var/run/docker.sock:/var/run/docker.sock
+        -v /var/lib/qemu-tool:/var/lib/qemu-tool
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: up
+        id: fleet
+        uses: ./
+        with:
+          stack-name: boxed
+          xml-overlay: examples/overlay-one-guest.xml
+          run-as: 1000
+          wait-for: rdma
+          gpu: required
+          stack-timeout: 1500
+          run: |
+            ibv_devinfo -d "$QT_RDMA_DEVICE" | grep PORT_ACTIVE
+            test -e /dev/kfd
+
+      - name: The stack does not run as root, and the guest answers
+        run: |
+          set -eu
+          user=$(docker inspect -f '{{.Config.User}}' boxed-qemu-1-1)
+          echo "the qemu container runs as $user"
+          case "$user" in
+            1000:*) ;;
+            *) echo "::error::not uid 1000: $user"; exit 1 ;;
+          esac
+          ssh -F "$QEMU_TOOL_SSH_CONFIG" vm1 uname -r
+
+      - name: command runs as that account too
+        uses: ./
+        with:
+          operation: command
+          args: compose ps --services
+
+      - name: down
+        id: down
+        if: always() && steps.fleet.outputs.stack-dir != ''
+        uses: ./
+        with:
+          operation: down
+
+      - name: Upload logs
+        if: always() && steps.down.outputs.logs-dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fleet-logs-container
+          path: ${{ steps.down.outputs.logs-dir }}
+          if-no-files-found: ignore
+
+  # Guest images that are already on the runner, with no <backing-ref>:
+  # what a job that bakes an image and then boots it does. The image here
+  # is the one a first fleet leaves behind, with a file written in it.
+  boot-baked:
+    name: Boot an image left on the runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: up, and leave a mark in the image
+        id: first
+        uses: ./
+        with:
+          xml: examples/fleet-minimal.xml
+          xml-overlay: examples/overlay-one-guest.xml
+          gpu: false
+          run: |
+            echo "left by the first fleet" > ~/marker
+            sudo sync
+
+      - name: The account the image logs in as
+        id: login
+        env:
+          KEY_DIR: ${{ steps.first.outputs.key-dir }}
+        run: |
+          set -eu
+          user=$(python3 -c '
+          import json, sys
+          try:
+              print(json.load(open(sys.argv[1])).get("username") or "")
+          except OSError:
+              print("")' "$KEY_DIR/vm-info.json")
+          echo "user=$user" >> "$GITHUB_OUTPUT"
+
+      - name: down
+        uses: ./
+        with:
+          operation: down
+
+      - name: up again, on what is in images-dir
+        id: fleet
+        uses: ./
+        with:
+          stack-name: baked
+          xml: examples/fleet-baked.xml
+          xml-overlay: examples/overlay-one-guest.xml
+          ssh-key-file: ${{ steps.first.outputs.key-file }}
+          ssh-user: ${{ steps.login.outputs.user }}
+          clean-overlays: false
+          wait-for: rdma
+          run: |
+            grep -q 'left by the first fleet' ~/marker
+            ibv_devinfo -d "$QT_RDMA_DEVICE" | grep PORT_ACTIVE
+
+      - name: down
+        id: down
+        if: always() && steps.fleet.outputs.stack-dir != ''
+        uses: ./
+        with:
+          operation: down
+
+      - name: Upload logs
+        if: always() && steps.down.outputs.logs-dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fleet-logs-baked
           path: ${{ steps.down.outputs.logs-dir }}
           if-no-files-found: ignore
 
@@ -670,7 +932,19 @@ jobs:
   report:
     name: Report a scheduled failure
     if: failure() && github.event_name == 'schedule'
-    needs: [lint, operations, container, ref, upstream-main, boot, boot-own, boot-two, boot-kernel]
+    needs:
+      - lint
+      - operations
+      - container
+      - ref
+      - upstream-main
+      - boot
+      - boot-own
+      - boot-two
+      - boot-storage
+      - boot-container
+      - boot-baked
+      - boot-kernel
     runs-on: ubuntu-latest
     permissions:
       issues: write

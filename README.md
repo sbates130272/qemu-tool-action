@@ -136,8 +136,10 @@ the elements it sets and leaves the rest.
 A flavor added after the qemu-tool you install is refused, with the names
 that version does have. This action boots a fleet and prepares its GPUs; it
 does not run the further guest setup some flavors have a playbook for, as
-`xio` has for rocm-xio. Its CI boots the `default` flavor and a fleet of
-its own; the other four are rendered there, not booted.
+`xio` has for rocm-xio; `operation: test` runs qemu-tool's own tests of
+a flavor, which for some includes that setup. Its CI boots the `default`
+and `storage` flavors and a fleet of its own; the other three are rendered
+there, not booted.
 
 The guests of `storage` have roles. `run-on: server` names the guests of
 a role, each `vm-manifest` entry has a `role`, and a script finds the
@@ -196,7 +198,10 @@ image provide:
 A guest image of your own that was not published that way: give
 `ssh-key-file` (a private key the image accepts) and `ssh-user`. To boot
 images already in `images-dir`, with no `<backing-ref>` at all, also set
-`clean-overlays: false`. Neither path is exercised by this action's own CI.
+`clean-overlays: false`;
+[`examples/fleet-baked.xml`](https://github.com/sbates130272/qemu-tool-action/blob/main/examples/fleet-baked.xml)
+is such a fleet, and
+[Boot an image the job made](#boot-an-image-the-job-made) uses it.
 
 A fleet of your own gets the default fleet's Grafana dashboards and log
 collection when `metrics: true`.
@@ -376,9 +381,10 @@ workspace and check the guests afterwards, which those do not.
 | --- | --- |
 | `up` (default) | Install, check and boot a fleet, wait, bring up the GPU, then `copy`, `run` and `fetch` if given. Tears down at job end. |
 | `exec` | `copy`, `run` and `fetch` against the fleet an earlier `up` step booted. |
+| `test` | `qemu-tool quick-start test` on that fleet: qemu-tool's own tests of the flavor, with a report. |
 | `down` | Collect logs and tear the fleet down now, e.g. before uploading the logs. |
 | `install` | Install `qemu-tool` and prepare the host, nothing else. Later steps call `qemu-tool` themselves. |
-| `command` | Run one `qemu-tool` command line, given as `args`. |
+| `command` | Run one `qemu-tool` command line, given as `args`. After an `up`, `quick-start` and `compose` lines are given that fleet's flags. |
 
 ## Examples
 
@@ -588,6 +594,72 @@ upload it. The guest files are as the guest printed them; look before
 publishing them from a guest that holds something private.
 A fleet whose guests never answered still gets `compose-config.yml`.
 
+### qemu-tool's own tests of the fleet
+
+`qemu-tool quick-start test` configures the guests of a flavor and tests
+them: on the default fleet, `ib_send_bw` between the guests and `fio` on
+each one's NVMe; on `storage`, NVMe-oF, NFS over RDMA and the object
+store. `operation: test` runs it on the fleet `up` booted, with the same
+flavor, files and directories.
+
+```yaml
+- uses: sbates130272/qemu-tool-action@v2
+  with:
+    wait-for: rdma
+
+- id: test
+  uses: sbates130272/qemu-tool-action@v2
+  with:
+    operation: test
+    extra-args: --rdma-duration 30
+
+- if: always()
+  uses: actions/upload-artifact@v7
+  with:
+    name: fleet-report
+    path: |
+      ${{ steps.test.outputs.report-dir }}
+      ${{ steps.test.outputs.artifacts-dir }}
+```
+
+The tests are Ansible playbooks of qemu-minimal, which the PyPI package
+does not carry. With `qemu-tool-ref` or `qemu-tool-source` they are the
+ones of that checkout; with a release from PyPI the action fetches that
+release's tag of `qemu-tool-repository`. It installs the Ansible
+collections the playbooks name unless `setup-host: false`. The report,
+`index.md` in `report-dir`, is added to the step summary, and the step
+fails when a test does.
+
+### Boot an image the job made
+
+A fleet with no `<backing-ref>` boots `<prefix>-1.qcow2`,
+`<prefix>-2.qcow2`, ... of `images-dir` as they are; nothing is pulled.
+[`examples/fleet-baked.xml`](https://github.com/sbates130272/qemu-tool-action/blob/main/examples/fleet-baked.xml)
+is one, for `mine-1.qcow2` and `mine-2.qcow2`.
+
+```yaml
+- id: tool
+  uses: sbates130272/qemu-tool-action@v2
+  with:
+    operation: install
+
+# Your bake: any step that leaves mine-1.qcow2 and mine-2.qcow2 in
+# /var/lib/qemu-tool/images and a private key they accept.
+- run: ./bake-my-image.sh /var/lib/qemu-tool/images
+
+- uses: sbates130272/qemu-tool-action@v2
+  with:
+    xml: examples/fleet-baked.xml
+    ssh-key-file: bake/id_ed25519
+    ssh-user: ubuntu
+    clean-overlays: false
+    run: uname -r
+```
+
+`clean-overlays: false` is what keeps the action from deleting the images
+before it boots them, and `up` refuses such a fleet without it. The
+guests write to those files; copy them first to keep them as baked.
+
 ### Just the tool
 
 ```yaml
@@ -649,10 +721,11 @@ All are optional.
 | `ssh-key-file`, `ssh-user` | the image's own | Key and account for a guest image that carries none to fetch. |
 | `ssh-aliases` | `vm{index}` | Extra names for the guests in `ssh-config`. Words with `{index}` name every guest; other words name one guest per line. `vm<n>` is kept as well, unless you give that word to another guest. |
 | `in-network` | `auto` | Reach guests on the stack's Docker network; `auto` does so in a `container:` job. |
+| `run-as` | | A numeric uid for `qemu-tool` to run as when the job is root; see [Container jobs](#container-jobs). |
 | `teardown` | `always` | `never` leaves the fleet running at job end. |
 | `log-lines` | `40` | Lines of each container log printed at teardown. |
 | `diagnostics` | `false` | `true` also writes full guest diagnostics and the resolved compose configuration to `logs-dir` at teardown. On `down`, the default is what `up` was given. |
-| `extra-args` | | Further flags for `qemu-tool quick-start up`. |
+| `extra-args` | | Further flags for `qemu-tool quick-start up`, or with `operation: test` for `quick-start test`. |
 | **Paths** | | |
 | `work-dir` | `/var/lib/qemu-tool` | Root of everything written; falls back to a directory under `RUNNER_TEMP`. |
 | `stack-name` | `ci` | The compose project name. Ignored when `stack-dir` is given, whose last component is used instead. For `exec` and `down`: which fleet, when a job boots more than one. |
@@ -666,7 +739,7 @@ All are optional.
 | `working-directory` | first `copy` destination | Remembered for later `exec` steps; else the guest home. |
 | `env` | | `KEY=VALUE` per line, for the script. |
 | **`command`** | | |
-| `args` | | The command line, without `qemu-tool`. |
+| `args` | | The command line, without `qemu-tool`. After an `up` in the job, a `quick-start` line is given the fleet's `--flavor`, `--xml`, `--stack-dir`, `--key-dir` and `--images`, and a `compose` line its `--stack-dir` and `--images`, each only where the line does not say it. A line that names a fleet itself (`--flavor`, `--xml`, `--stack-dir` or `--stack`) is run as written. |
 
 ## Outputs
 
@@ -680,10 +753,12 @@ All are optional.
 | `stack-dir`, `stack-name` | The generated compose stack. |
 | `fleet-xml` | The fleet XML layers the fleet was booted from, lowest first, one path per line. |
 | `images-dir`, `logs-dir`, `fetch-dir` | |
+| `report-dir`, `artifacts-dir` | From `test`: the directory of the report (`index.md`), and what the tests left. |
 | `qemu-tool-version`, `qemu-tool-path` | The version as qemu-tool reports it, and where it is. |
 | `qemu-tool-sha`, `qemu-tool-checkout` | With `qemu-tool-ref`: the commit it resolved to, and the qemu-minimal checkout. Empty otherwise. |
 
-`up` sets all of them. `exec` sets `fetch-dir`, `down` sets `logs-dir`, and
+`up` sets all of them but the two of `test`. `exec` sets `fetch-dir`,
+`test` sets `report-dir` and `artifacts-dir`, `down` sets `logs-dir`, and
 `install` and `command` set the four `qemu-tool-*` outputs.
 
 In a manifest entry, `rdma_ip` is the address of the NIC qemu-tool treats
@@ -747,8 +822,9 @@ self-hosted runner `images-dir` persists and the backing image is reused.
 ## Compatibility
 
 - **This action and qemu-tool.** `@v2` drives qemu-tool 2.x and 3.x. Its
-  CI boots a guest on 2.1.0 and on 3.0.0, and two guests with RDMA
-  between them, on every pull request; on push to `main` and on a
+  CI boots a guest on 2.1.0 and on 3.0.0, two guests with RDMA
+  between them, the `storage` flavor, and a guest from a container job,
+  on every pull request; on push to `main` and on a
   schedule it also renders every fleet of qemu-minimal's `main`. A
   new 3.x release needs nothing from you.
 - **Your fleet XML and qemu-tool.** Forward only within a major version:
@@ -839,6 +915,16 @@ The action detects the container, joins it to the stack's network and
 reaches the guests there. Use `ssh -F "$QEMU_TOOL_SSH_CONFIG" vm1 ...` or
 `operation: exec` in later steps: `qemu-tool ssh` targets the host's
 published port, which the job container cannot reach.
+
+A container job is usually root, and qemu-tool run by root runs the
+stack's containers as root too, which is not how a fleet runs anywhere
+else. `run-as: 1000` has the action run `qemu-tool` as that uid for `up`,
+`test` and `command`: it uses the image's account with that uid or
+creates one, adds it to the groups that own the Docker socket and
+`/dev/kvm`, and gives it the fleet's directories. It needs `setpriv`,
+`useradd`, `usermod` and `groupadd` in the image, and is ignored when it
+is the uid the job already runs as. Installing and teardown stay with the
+job's own user.
 
 ## Troubleshooting
 

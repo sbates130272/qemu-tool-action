@@ -15,7 +15,9 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import grp
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -32,7 +34,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
-OPERATIONS = ("up", "install", "exec", "command", "down")
+OPERATIONS = ("up", "install", "exec", "test", "command", "down")
 NS_FLEET = "http://qemu-tool/fleet/1.0"
 DEFAULT_BASE = Path("/var/lib/qemu-tool")
 MIN_ORAS = (1, 3, 4)
@@ -238,6 +240,88 @@ def sudo() -> list[str] | None:
     if shutil.which("sudo") and quiet(["sudo", "-n", "true"]).returncode == 0:
         return ["sudo", "-n"]
     return None
+
+
+def prepare_run_as() -> dict:
+    """The run-as input: the account a root job runs qemu-tool as, or {}.
+
+    A container job is root, so the stack's containers would run as 0:0,
+    which is not what anyone runs outside CI. The uid is adopted if the
+    image has it and created if not, and joins the groups that own the
+    Docker socket and /dev/kvm: both come from the host and need not be
+    groups of the image.
+    """
+    wanted = inp("run-as")
+    if not wanted:
+        return {}
+    if not re.fullmatch(r"[0-9]+", wanted):
+        raise Failure(f"run-as is a numeric uid, e.g. 1000, not {wanted!r}")
+    uid = int(wanted)
+    if uid == os.geteuid():
+        return {}
+    if os.geteuid() != 0:
+        raise Failure(f"run-as: {uid} needs the job to run as root, as a "
+                      f"container job does; this one is uid {os.geteuid()}")
+    for needed in ("setpriv", "useradd", "usermod", "groupadd"):
+        if shutil.which(needed) is None:
+            raise Failure(f"run-as needs {needed} in the job's image "
+                          "(util-linux and passwd on Debian and Ubuntu)")
+    try:
+        entry = pwd.getpwuid(uid)
+        say(f"run-as: uid {uid} is {entry.pw_name}")
+    except KeyError:
+        run(["useradd", "-m", "-u", uid, "qemu-tool"])
+        entry = pwd.getpwuid(uid)
+    home = Path(entry.pw_dir)
+    home.mkdir(parents=True, exist_ok=True)
+    os.chown(home, uid, entry.pw_gid)
+    for path, fallback in (("/var/run/docker.sock", "dockersock"),
+                           ("/dev/kvm", "kvmdev")):
+        if not Path(path).exists():
+            continue
+        gid = os.stat(path).st_gid
+        try:
+            group_name = grp.getgrgid(gid).gr_name
+        except KeyError:
+            run(["groupadd", "-g", gid, fallback])
+            group_name = fallback
+        run(["usermod", "-aG", group_name, entry.pw_name])
+    user = {"uid": uid, "gid": entry.pw_gid, "home": str(home),
+            "name": entry.pw_name}
+    if Path("/dev/kvm").exists() and quiet(
+            as_user(user) + ["test", "-r", "/dev/kvm", "-a", "-w",
+                             "/dev/kvm"]).returncode != 0:
+        raise Failure(f"run-as: uid {uid} cannot open /dev/kvm (group "
+                      f"{os.stat('/dev/kvm').st_gid})")
+    return user
+
+
+def as_user(user: dict | None) -> list[str]:
+    """The prefix that runs a command as the run-as account, or []."""
+    if not user:
+        return []
+    return ["setpriv", "--reuid", str(user["uid"]), "--regid",
+            str(user["gid"]), "--init-groups", "env", f"HOME={user['home']}"]
+
+
+def hand_over(state: dict) -> None:
+    """Give the run-as account what this action, as root, wrote for it."""
+    user = state.get("run_as")
+    if not user:
+        return
+    owner = f"{user['uid']}:{user['gid']}"
+    paths = [state[key] for key in ("stack_dir", "key_dir", "images_dir")
+             if state.get(key)]
+    paths.append(str(Path(state["state_file"]).parent))
+    for path in paths:
+        Path(path).mkdir(parents=True, exist_ok=True)
+    run(["chown", "-R", owner, *paths])
+    # And the way down to them, not recursively: where root made a
+    # directory just now, quick-start could not make its neighbour.
+    base = Path(state["state_file"]).parents[2]
+    for parent in (base, base / "action", base / "stacks", base / "keys"):
+        if parent.is_dir() and parent.stat().st_uid == 0:
+            os.chown(parent, user["uid"], user["gid"])
 
 
 def in_container() -> bool:
@@ -805,19 +889,33 @@ def kernel_checkout(tool: dict, base: Path) -> Path:
         raise Failure(f"qemu-tool {tool['version']} cannot install a kernel "
                       "into the guests: it has no <bake-kernel-url>. Use "
                       "3.1.0 or later, or qemu-tool-ref.")
+    return playbook_checkout(tool, base, "vm-rocm-golden.yml")
+
+
+def playbook_checkout(tool: dict, base: Path, playbook: str = "") -> Path:
+    """A qemu-minimal checkout with the playbooks of the qemu-tool in use.
+
+    The one qemu-tool-ref fetched, else the tree qemu-tool-source is in,
+    else the tag of the installed release, fetched for this.
+    """
+    wanted = Path("ansible") / "playbooks" / playbook
     candidates = []
     if tool.get("checkout"):
         candidates.append(Path(tool["checkout"]))
     if tool.get("source"):
         candidates.append(Path(tool["source"]).expanduser().resolve().parent)
     for candidate in candidates:
-        if (candidate / "ansible" / "playbooks"
-                / "vm-rocm-golden.yml").is_file():
+        if (candidate / wanted).exists():
             return candidate
-    clone, _ = fetch_ref(base, f"v{tool['version']}")
-    if not (clone / "ansible" / "playbooks" / "vm-rocm-golden.yml").is_file():
-        raise Failure(f"qemu-minimal v{tool['version']} has no "
-                      "ansible/playbooks/vm-rocm-golden.yml")
+    version = str(tool["version"])
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", version):
+        raise Failure(f"qemu-tool {version} is not a release, so there is no "
+                      "tag of qemu-minimal to fetch its playbooks from. "
+                      "Install it with qemu-tool-ref, or with "
+                      "qemu-tool-source from a checkout.")
+    clone, _ = fetch_ref(base, f"v{version}")
+    if not (clone / wanted).exists():
+        raise Failure(f"qemu-minimal v{version} has no {wanted}")
     return clone
 
 
@@ -2139,6 +2237,11 @@ def op_up(base: Path) -> None:
         "metrics": flag("metrics"),
         "diagnostics": flag("diagnostics"),
         "kernel": kernel.get("bake-kernel-release", ""),
+        # For `operation: test`, which needs the playbooks of this qemu-tool.
+        "checkout": tool.get("checkout", ""),
+        "source": tool.get("source", ""),
+        "repo_root": str(checkout) if checkout is not None else "",
+        "run_as": prepare_run_as(),
     }
     action_dir = Path(state["state_file"]).parent
     action_dir.mkdir(parents=True, exist_ok=True)
@@ -2202,11 +2305,8 @@ def op_up(base: Path) -> None:
     set_output("key-file", str(Path(state["key_dir"]) / "id_rsa"))
     set_output("fleet-xml", "\n".join(state["layers"]))
 
-    command = [tool["tool"], "quick-start", "up", "--flavor", state["flavor"]]
-    for layer in state["layers"]:
-        command += ["--xml", layer]
-    command += ["--stack-dir", state["stack_dir"], "--key-dir",
-                state["key_dir"], "--images", state["images_dir"], "--yes"]
+    command = as_user(state["run_as"]) + [
+        tool["tool"], "quick-start", "up", *fleet_flags(state), "--yes"]
     if not flag("metrics"):
         command.append("--no-metrics")
     if not host_sizing:
@@ -2215,8 +2315,6 @@ def op_up(base: Path) -> None:
         # directory, whatever the flag says; an earlier host-sized run's
         # would outrank the sizes asked for now.
         (stack_dir / "overlay-sized.xml").unlink(missing_ok=True)
-    if state["in_network"]:
-        command.append("--in-network")
     if flag("clean-overlays", True):
         command.append("--clean-overlays")
     if checkout is not None:
@@ -2225,6 +2323,7 @@ def op_up(base: Path) -> None:
         command += ["--repo-root", str(checkout)]
     command += extra
     with group("Boot the fleet"):
+        hand_over(state)
         subprocess.run(["df", "-h", state["images_dir"]], check=False)
         # Not from the workspace: quick-start looks for a qemu-minimal
         # checkout above its working directory and, finding one, gives the
@@ -2293,6 +2392,90 @@ def op_exec() -> None:
     in_guests(state, state["manifest"])
 
 
+def fleet_flags(state: dict, command: str = "quick-start") -> list[str]:
+    """The flags that name a fleet to `quick-start`, or to `compose`."""
+    if command == "compose":
+        return ["--stack-dir", state["stack_dir"],
+                "--images", state["images_dir"]]
+    flags = ["--flavor", state["flavor"]]
+    for layer in state["layers"]:
+        flags += ["--xml", layer]
+    flags += ["--stack-dir", state["stack_dir"], "--key-dir",
+              state["key_dir"], "--images", state["images_dir"]]
+    if state["in_network"]:
+        flags.append("--in-network")
+    return flags
+
+
+def with_fleet(arguments: list[str], state: dict) -> list[str]:
+    """A `quick-start` or `compose` command line, given the job's fleet.
+
+    Each flag the line does not have itself is filled in from the fleet
+    the most recent `up` booted: its layers, its directories and how its
+    guests are reached. Any other command is left as written, and so is
+    one that names a stack of its own.
+    """
+    if not arguments or arguments[0] not in ("quick-start", "compose"):
+        return arguments
+    given = {word.split("=", 1)[0] for word in arguments[1:]
+             if word.startswith("--")}
+    if given & {"--stack-dir", "--stack"}:
+        return arguments
+    if arguments[0] == "quick-start" and given & {"--flavor", "--xml"}:
+        return arguments
+    flags = fleet_flags(state, arguments[0])
+    filled: list[str] = []
+    index = 0
+    while index < len(flags):
+        name = flags[index]
+        takes_value = name != "--in-network"
+        words = flags[index:index + (2 if takes_value else 1)]
+        index += len(words)
+        if name not in given:
+            filled += words
+    return [arguments[0], *filled, *arguments[1:]]
+
+
+def op_test() -> None:
+    """`qemu-tool quick-start test` on the fleet an earlier `up` booted."""
+    state = load_state()
+    if not state.get("manifest"):
+        raise Failure("the fleet of this job never finished coming up")
+    tool = state.get("tool") or ""
+    if not Path(tool).is_file():
+        raise Failure(f"the qemu-tool that booted the fleet is gone: {tool}")
+    base = Path(state["state_file"]).parents[2]
+    with group("Find the playbooks"):
+        about = {"tool": tool, "python": tool_python(tool),
+                 "version": state["version"],
+                 "checkout": state.get("repo_root") or state.get("checkout"),
+                 "source": state.get("source")}
+        checkout = playbook_checkout(about, base)
+        say(f"the tests are the playbooks of {checkout}")
+        requirements = checkout / "ansible" / "requirements.yml"
+        if flag("setup-host", True) and requirements.is_file():
+            # --no-deps: the file names every collection the playbooks use.
+            run(as_user(state.get("run_as")) + [
+                "ansible-galaxy", "collection", "install", "--no-deps",
+                "-r", requirements])
+    report = Path(state["state_file"]).parent / "report"
+    extra = absolute_paths(shlex.split(inp("extra-args")), Path.cwd())
+    command = as_user(state.get("run_as")) + [
+        tool, "quick-start", "test", *fleet_flags(state), "--yes",
+        "--repo-root", str(checkout), "--report-dir", str(report), *extra]
+    set_output("report-dir", str(report))
+    set_output("artifacts-dir", str(Path(state["stack_dir"]) / "artifacts"))
+    with group("Test the fleet"):
+        hand_over(state)
+        result = run(command, check=False,
+                     cwd=Path(state["state_file"]).parent)
+    written = report / "index.md"
+    if written.is_file():
+        _append("GITHUB_STEP_SUMMARY", written.read_text()[:60000] + "\n")
+    if result.returncode != 0:
+        raise Failure(f"qemu-tool quick-start test exited {result.returncode}")
+
+
 def command_env() -> dict[str, str]:
     """The environment of `operation: command`.
 
@@ -2319,7 +2502,18 @@ def op_command(base: Path) -> None:
                       "line without its first word, e.g. "
                       "`gen-compose --xml fleet.xml --output-dir out`")
     tool = op_install(base)["tool"]
-    result = run([tool, *arguments], check=False, env=command_env())
+    user: dict = {}
+    try:
+        state = load_state()
+    except (Failure, OSError, ValueError):
+        state = None
+    if state and state.get("stack_dir") and state.get("flavor"):
+        arguments = with_fleet(arguments, state)
+        user = state.get("run_as") or {}
+        if user:
+            hand_over(state)
+    result = run(as_user(user) + [tool, *arguments], check=False,
+                 env=command_env())
     if result.returncode != 0:
         raise Failure(f"qemu-tool {arguments[0]} exited {result.returncode}")
 
@@ -2756,6 +2950,8 @@ def main() -> None:
                       "with `args`.")
     if operation == "exec":
         op_exec()
+    elif operation == "test":
+        op_test()
     elif operation == "down":
         op_down()
     else:

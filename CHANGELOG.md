@@ -7,6 +7,29 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+### Added
+
+- `operation: test` runs `qemu-tool quick-start test` on the fleet an
+  earlier `up` booted, with that fleet's flavor, files and directories.
+  The playbooks are the ones of the `qemu-tool-ref` or `qemu-tool-source`
+  checkout, or for a release from PyPI that release's tag, fetched. The
+  report goes to the step summary and to the new `report-dir` output;
+  `artifacts-dir` is what the tests left. `extra-args` is passed on.
+- `operation: command`, after an `up` in the job, gives a `quick-start` or
+  `compose` line the fleet's flags where the line does not say them, so
+  `args: compose ps` and `args: quick-start logs` work as written. A line
+  that names a fleet itself is unchanged.
+- `run-as`, a numeric uid `qemu-tool` runs as when the job is root, for
+  container jobs: the stack's containers then do not run as root.
+- `examples/fleet-baked.xml`, a fleet with no `<backing-ref>` for guest
+  images the job made itself, and a README example of booting one.
+
+### Changed
+
+- CI boots the `storage` flavor, a guest from a container job with
+  `run-as`, and a guest image left on the runner, none of which it had
+  booted before, and runs `operation: test` on two guests.
+
 ## [2.3.0] - 2026-12-08
 
 A kernel of your own in the guests, roles for qemu-tool 3.1's `storage`
