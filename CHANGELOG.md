@@ -49,7 +49,8 @@ that follow the newest matching release.
 - CI installs from the `v3.1.0` tag of qemu-minimal as well as `v2.1.0`
   and `v3.0.0`. The default range, `>=2.1,<4`, is unchanged and now
   resolves to 3.1.0.
-- The README has badges, a list of its contents, a picture of the step
+- The README has badges, one of them the range of qemu-tool this release
+  drives, a list of its contents, a picture of the step
   summary and a "Help" section.
   "Migrating from v1" moved to `docs/migrating-from-v1.md` and
   "Development" to `CONTRIBUTING.md`. New: `SECURITY.md`, an issue form

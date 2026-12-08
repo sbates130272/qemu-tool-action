@@ -488,6 +488,10 @@ class Fleet(unittest.TestCase):
             self.assertIn(">=2.1,<4", text, name)
             self.assertNotIn(">=2.1,<3", text, name)
         self.assertIn("`>=2.1,<4`", (root / "CHANGELOG.md").read_text())
+        # The README's badge is the range, as a URL carries it.
+        from urllib.parse import quote
+        badge = f"badge/qemu--tool-{quote(spec.removeprefix('qemu-tool'), safe='')}-"
+        self.assertIn(badge, (root / "README.md").read_text())
 
     def test_sizes_in_the_callers_files(self):
         sized = self.xml("sized.xml", "<vm-vcpus>8</vm-vcpus>")

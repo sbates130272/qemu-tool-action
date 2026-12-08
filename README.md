@@ -3,6 +3,7 @@
 [![CI](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sbates130272/qemu-tool-action?sort=semver)](https://github.com/sbates130272/qemu-tool-action/releases/latest)
 [![Marketplace](https://img.shields.io/badge/marketplace-qemu--tool-blue?logo=github)](https://github.com/marketplace/actions/qemu-tool)
+[![qemu-tool](https://img.shields.io/badge/qemu--tool-%3E%3D2.1%2C%3C4-blue)](https://github.com/sbates130272/qemu-tool-action#which-qemu-tool)
 [![License: MIT](https://img.shields.io/github/license/sbates130272/qemu-tool-action)](https://github.com/sbates130272/qemu-tool-action/blob/main/LICENSE)
 
 Boot a fleet of QEMU guests inside a GitHub Actions job, each with emulated
