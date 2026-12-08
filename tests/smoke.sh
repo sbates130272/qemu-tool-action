@@ -50,7 +50,7 @@ esac
 # Every flavor this qemu-tool ships: its fleet takes the action's overlay,
 # renders, and yields an inventory the action can read.
 python3 "$here/tests/render_flavors.py" "$tool" "$py" "$scratch/render" \
-  "$here/examples/fleet-minimal.xml"
+  "$here/examples/fleet-minimal.xml" "$here/examples/fleet-baked.xml"
 
 # What the stack's containers do with the tree the action places for them.
 # These are the lines gen-compose renders into each qemu service, run here

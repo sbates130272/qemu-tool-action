@@ -767,6 +767,207 @@ class CommandEnv(unittest.TestCase):
             self.assertNotIn("QEMU_TOOL_SRC", qta.command_env())
 
 
+FLEET_STATE = {"flavor": "default", "layers": ["/s/rocm-golden.xml", "/w/o.xml"],
+               "stack_dir": "/b/stacks/ci", "key_dir": "/b/keys/ci",
+               "images_dir": "/b/images", "in_network": False}
+
+
+class FleetFlags(unittest.TestCase):
+    """What names the job's fleet to quick-start and to compose."""
+
+    def test_quick_start_is_given_the_layers_and_the_directories(self):
+        self.assertEqual(qta.fleet_flags(FLEET_STATE), [
+            "--flavor", "default", "--xml", "/s/rocm-golden.xml",
+            "--xml", "/w/o.xml", "--stack-dir", "/b/stacks/ci",
+            "--key-dir", "/b/keys/ci", "--images", "/b/images"])
+        inside = dict(FLEET_STATE, in_network=True)
+        self.assertEqual(qta.fleet_flags(inside)[-1], "--in-network")
+        self.assertEqual(qta.fleet_flags(inside, "compose"),
+                         ["--stack-dir", "/b/stacks/ci", "--images", "/b/images"])
+
+    def test_a_command_is_given_what_it_does_not_say(self):
+        line = qta.with_fleet(["quick-start", "test", "--sdxi-test"], FLEET_STATE)
+        self.assertEqual(line[:3], ["quick-start", "--flavor", "default"])
+        self.assertEqual(line[-2:], ["test", "--sdxi-test"])
+        self.assertIn("/b/keys/ci", line)
+        self.assertEqual(qta.with_fleet(["compose", "ps"], FLEET_STATE),
+                         ["compose", "--stack-dir", "/b/stacks/ci",
+                          "--images", "/b/images", "ps"])
+        # What the line says itself is kept, in either spelling.
+        line = qta.with_fleet(["quick-start", "--images=/mine", "logs"], FLEET_STATE)
+        self.assertEqual(line.count("--images"), 0)
+        self.assertIn("--images=/mine", line)
+        self.assertIn("--stack-dir", line)
+
+    def test_a_line_that_names_a_fleet_or_another_command_is_left_alone(self):
+        for line in (["compose", "--stack-dir", "/other", "ps"],
+                     ["compose", "--stack", "xio", "ps"],
+                     ["quick-start", "--flavor", "xio", "preflight"],
+                     ["quick-start", "--xml=/mine.xml", "up"],
+                     ["gen-compose", "--xml", "f.xml"], ["check"], []):
+            self.assertEqual(qta.with_fleet(list(line), FLEET_STATE), line)
+
+
+class TestOperation(unittest.TestCase):
+    """operation: test, with quick-start and ansible-galaxy stubbed out."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        action = self.base / "action" / "ci"
+        action.mkdir(parents=True)
+        self.tool = self.base / "qemu-tool"
+        self.tool.write_text("#!/bin/sh\n")
+        self.checkout = self.base / "qemu-minimal"
+        (self.checkout / "ansible" / "playbooks").mkdir(parents=True)
+        (self.checkout / "ansible" / "requirements.yml").write_text("collections: []\n")
+        self.state = dict(
+            FLEET_STATE, state_file=str(action / "state.json"),
+            stack_name="ci", stack_dir=str(self.base / "stacks" / "ci"),
+            tool=str(self.tool), version="3.1.0", checkout=str(self.checkout),
+            manifest=[dict(VMS[0])], run_as={})
+        (action / "state.json").write_text(json.dumps(self.state))
+        self.env = {"QEMU_TOOL_ACTION_STATE": str(action / "state.json"),
+                    "GITHUB_OUTPUT": str(self.base / "out"),
+                    "GITHUB_STEP_SUMMARY": str(self.base / "summary")}
+
+    def run_test(self, code=0, **given):
+        ran = []
+
+        def fake(cmd, check=True, **kwargs):
+            ran.append([str(c) for c in cmd])
+            if "quick-start" in ran[-1]:
+                report = Path(ran[-1][ran[-1].index("--report-dir") + 1])
+                report.mkdir(parents=True, exist_ok=True)
+                (report / "index.md").write_text("# report\nStatus: **pass**\n")
+                return mock.Mock(returncode=code)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.dict(os.environ, self.env, clear=True), inputs(**given), \
+                mock.patch.object(qta, "run", side_effect=fake):
+            qta.op_test()
+        return ran
+
+    def test_it_runs_the_tests_of_the_fleet_that_is_up(self):
+        galaxy, test = self.run_test(extra_args="--sdxi-test")
+        self.assertEqual(galaxy[:4], ["ansible-galaxy", "collection", "install", "--no-deps"])
+        self.assertEqual(test[:3], [str(self.tool), "quick-start", "test"])
+        self.assertEqual(test[test.index("--repo-root") + 1], str(self.checkout))
+        self.assertEqual(test[test.index("--stack-dir") + 1], self.state["stack_dir"])
+        self.assertIn("--yes", test)
+        self.assertEqual(test[-1], "--sdxi-test")
+        out = Path(self.env["GITHUB_OUTPUT"]).read_text()
+        self.assertIn("report-dir", out)
+        self.assertIn(f"{self.state['stack_dir']}/artifacts", out)
+        self.assertIn("Status: **pass**", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_a_failing_test_fails_the_step_and_keeps_the_report(self):
+        with self.assertRaises(qta.Failure) as caught:
+            self.run_test(code=2)
+        self.assertIn("exited 2", str(caught.exception))
+        self.assertIn("# report", Path(self.env["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_setup_host_false_installs_no_collections(self):
+        ran = self.run_test(setup_host="false")
+        self.assertEqual(len(ran), 1)
+        self.assertIn("quick-start", ran[0])
+
+    def test_a_fleet_that_is_not_up_is_refused(self):
+        state = Path(self.env["QEMU_TOOL_ACTION_STATE"])
+        state.write_text(json.dumps(dict(self.state, manifest=[])))
+        with self.assertRaises(qta.Failure):
+            self.run_test()
+
+    def test_the_run_as_account_runs_them(self):
+        user = {"uid": 1000, "gid": 1000, "home": "/home/u", "name": "u"}
+        state = Path(self.env["QEMU_TOOL_ACTION_STATE"])
+        state.write_text(json.dumps(dict(self.state, run_as=user)))
+        with mock.patch.object(qta, "hand_over") as handed:
+            galaxy, test = self.run_test()
+        prefix = ["setpriv", "--reuid", "1000", "--regid", "1000",
+                  "--init-groups", "env", "HOME=/home/u"]
+        self.assertEqual(galaxy[:8], prefix)
+        self.assertEqual(test[:8], prefix)
+        handed.assert_called_once()
+
+    def test_a_release_with_no_checkout_fetches_its_tag(self):
+        tool = {"python": "python3", "version": "3.1.0", "checkout": "", "source": ""}
+        with mock.patch.object(qta, "fetch_ref",
+                               return_value=(self.checkout, "sha")) as fetched:
+            self.assertEqual(qta.playbook_checkout(tool, self.base), self.checkout)
+        fetched.assert_called_once_with(self.base, "v3.1.0")
+        with self.assertRaises(qta.Failure) as caught:
+            qta.playbook_checkout(dict(tool, version="unknown"), self.base)
+        self.assertIn("qemu-tool-ref", str(caught.exception))
+
+
+class RunAs(unittest.TestCase):
+    def test_nothing_asked_for_or_the_jobs_own_uid_is_nobody(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(qta.prepare_run_as(), {})
+            self.assertEqual(qta.as_user({}), [])
+        with inputs(run_as=str(os.geteuid())):
+            self.assertEqual(qta.prepare_run_as(), {})
+
+    def test_a_name_and_a_job_that_is_not_root_are_refused(self):
+        with inputs(run_as="ubuntu"), self.assertRaises(qta.Failure):
+            qta.prepare_run_as()
+        with inputs(run_as="54321"), \
+                mock.patch.object(qta.os, "geteuid", return_value=1001), \
+                self.assertRaises(qta.Failure) as caught:
+            qta.prepare_run_as()
+        self.assertIn("root", str(caught.exception))
+
+    def test_a_uid_the_image_lacks_is_created_and_joins_the_host_groups(self):
+        ran = []
+        entry = mock.Mock(pw_name="qemu-tool", pw_gid=54321)
+        with tempfile.TemporaryDirectory() as tmp:
+            entry.pw_dir = str(Path(tmp) / "home")
+            looked = iter([KeyError(54321), entry])
+
+            def getpwuid(uid):
+                found = next(looked)
+                if isinstance(found, Exception):
+                    raise found
+                return found
+
+            with inputs(run_as="54321"), \
+                    mock.patch.object(qta.os, "geteuid", return_value=0), \
+                    mock.patch.object(qta.os, "chown"), \
+                    mock.patch.object(qta.shutil, "which", return_value="/x"), \
+                    mock.patch.object(qta.pwd, "getpwuid", side_effect=getpwuid), \
+                    mock.patch.object(qta.grp, "getgrgid", side_effect=KeyError(7)), \
+                    mock.patch.object(qta.Path, "exists", return_value=True), \
+                    mock.patch.object(qta.os, "stat", return_value=mock.Mock(st_gid=7)), \
+                    mock.patch.object(qta, "quiet", return_value=mock.Mock(returncode=0)), \
+                    mock.patch.object(qta, "run", side_effect=lambda c, **k: ran.append([str(x) for x in c])):
+                user = qta.prepare_run_as()
+        self.assertEqual(user["uid"], 54321)
+        self.assertEqual(ran[0], ["useradd", "-m", "-u", "54321", "qemu-tool"])
+        self.assertIn(["groupadd", "-g", "7", "dockersock"], ran)
+        self.assertIn(["usermod", "-aG", "kvmdev", "qemu-tool"], ran)
+        self.assertEqual(qta.as_user(user)[:3], ["setpriv", "--reuid", "54321"])
+
+    def test_the_account_is_handed_the_fleets_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state = {"state_file": str(base / "action" / "ci" / "state.json"),
+                     "stack_dir": str(base / "stacks" / "ci"),
+                     "key_dir": str(base / "keys" / "ci"),
+                     "images_dir": str(base / "images"),
+                     "run_as": {"uid": 1000, "gid": 1000, "home": "/h", "name": "u"}}
+            with mock.patch.object(qta, "run") as ran, \
+                    mock.patch.object(qta.os, "chown"):
+                qta.hand_over(state)
+                qta.hand_over(dict(state, run_as={}))
+            ran.assert_called_once()
+            command = [str(c) for c in ran.call_args[0][0]]
+            self.assertEqual(command[:3], ["chown", "-R", "1000:1000"])
+            self.assertEqual(len(command), 7)
+            self.assertTrue((base / "stacks" / "ci").is_dir())
+
+
 class GpuModes(unittest.TestCase):
     """The gpu input: what each value does with each amdgpu-probe status."""
 
