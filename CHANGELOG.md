@@ -7,6 +7,13 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-08
+
+qemu-tool's own tests of the fleet as an operation, a `command` that knows
+the job's fleet, and container jobs that do not run the stack as root.
+Nothing changes for a workflow that uses none of them; the default
+qemu-tool range is unchanged.
+
 ### Added
 
 - `operation: test` runs `qemu-tool quick-start test` on the fleet an
@@ -29,6 +36,9 @@ that follow the newest matching release.
 - CI boots the `storage` flavor, a guest from a container job with
   `run-as`, and a guest image left on the runner, none of which it had
   booted before, and runs `operation: test` on two guests.
+- An OpenSSF Scorecard workflow and badge. CI's `report` job, which opens
+  an issue when a scheduled run fails, can be tried by dispatching CI
+  with `report-test`.
 
 ## [2.3.0] - 2026-12-08
 
@@ -323,7 +333,8 @@ that stays on `@v1` has to set `qemu-tool-version` to a 1.x release. See
 Initial release: a composite action wrapping the `qemu-tool` 1.x `gen-vm`,
 `run-vm`, `compose` and `gen-compose` subcommands.
 
-[Unreleased]: https://github.com/sbates130272/qemu-tool-action/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/sbates130272/qemu-tool-action/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.0.0...v2.1.0
