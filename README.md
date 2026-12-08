@@ -40,6 +40,10 @@ That one step:
 A post step collects the logs and removes the stack, whether the job passed
 or not. With no fleet named, as above, it is qemu-tool's default one.
 
+The step's summary says what came up, here for two guests:
+
+![The step summary of a two-guest job: a table of the guests, with each one's SSH address, user, GPU status, RDMA device and RDMA address](https://raw.githubusercontent.com/sbates130272/qemu-tool-action/main/docs/images/step-summary.png)
+
 **Contents:**
 [Requirements](#requirements) ·
 [Which fleet](#which-fleet) ·
@@ -118,7 +122,7 @@ the elements it sets and leaves the rest.
 ### The shipped fleets
 
 `flavor` takes the name of any fleet the installed qemu-tool ships;
-`qemu-tool quick-start --help` lists them. qemu-tool 3.0.0 has:
+`qemu-tool quick-start --help` lists them. qemu-tool 3.1.0 has:
 
 | `flavor` | Guests | Each guest has |
 | --- | --- | --- |
@@ -126,12 +130,19 @@ the elements it sets and leaves the rest.
 | `mi355x` | 4 | 8 GPUs, 8 NICs and 8 PCIe switches |
 | `helios` | 1 | 4 GPUs, 8 NICs, one SDXI device |
 | `xio` | 1 | 2 GPUs, 2 NICs, an NVMe namespace and an SPDK NVMe controller; not in 2.1.0 |
+| `storage` | 2 | a `client` with one GPU, three NICs and one NVMe namespace, and a `server` with no GPU, one NIC and 24 NVMe namespaces; not before 3.1.0 |
 
 A flavor added after the qemu-tool you install is refused, with the names
 that version does have. This action boots a fleet and prepares its GPUs; it
 does not run the further guest setup some flavors have a playbook for, as
 `xio` has for rocm-xio. Its CI boots the `default` flavor and a fleet of
-its own; the other three are rendered there, not booted.
+its own; the other four are rendered there, not booted.
+
+The guests of `storage` have roles. `run-on: server` names the guests of
+a role, each `vm-manifest` entry has a `role`, and a script finds the
+other side by `QT_ROLE_SERVER_RDMA_IPS`; see
+[What the script sees](#what-the-script-sees). Its server has no GPU, so
+`gpu: required` fails there.
 
 ### A fleet of your own
 
@@ -650,7 +661,7 @@ All are optional.
 | `copy` | | `source[:destination]` per line. The destination is relative to the guest home; the default is `workspace` for a directory and the home itself for a file. The whole tree is sent, `.git` included. |
 | `run` | | Bash script, run in a login shell with `set -eo pipefail`. |
 | `fetch` | | `guest-path[:local-directory]` per line, copied out after the script whether it passed or not. Relative guest paths are relative to the guest home. |
-| `run-on` | `all` | Which guests `copy`, `run` and `fetch` apply to: `all`, `first`, `last`, or guest names or indexes. |
+| `run-on` | `all` | Which guests `copy`, `run` and `fetch` apply to: `all`, `first`, `last`, or guest names, indexes or roles. |
 | `working-directory` | first `copy` destination | Remembered for later `exec` steps; else the guest home. |
 | `env` | | `KEY=VALUE` per line, for the script. |
 | **`command`** | | |
@@ -660,7 +671,7 @@ All are optional.
 
 | Output | |
 | --- | --- |
-| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`, and `kernel` (what `uname -r` said) when a kernel was asked for. |
+| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`, `kernel` (what `uname -r` said) when a kernel was asked for, and `role` when the fleet gives its guests roles. |
 | `vm-names`, `vm-count` | Guest names, space separated; and how many. |
 | `ssh-config` | An ssh config naming every guest, by its name, by `vm1`, `vm2`, ... and by your `ssh-aliases`. |
 | `inventory` | An Ansible inventory of the guests. |
@@ -676,7 +687,8 @@ All are optional.
 
 In a manifest entry, `rdma_ip` is the address of the NIC qemu-tool treats
 as the guest's own, the one on the mesh that reaches other guests;
-`rdma_ips` and `nics` (`index`, `mac`, `ip`) list every NIC. `rdma_device`
+`rdma_ips` and `nics` (`index`, `mac`, `ip`, and from qemu-tool 3.1 `id`
+and `backend`) list every NIC. `rdma_device`
 is filled in only with `wait-for: rdma`. `gpu` is the guest's
 `amdgpu-probe --status` word after the GPU step, `null` with `gpu: false`
 or `wait-for: none`.
@@ -694,9 +706,11 @@ stack from any directory.
 | `QT_VM_COUNT`, `QT_VM_NAMES` | The fleet. |
 | `QT_RDMA_IP` | This guest's RDMA address on the mesh. |
 | `QT_NIC_IPS` | The address of every NIC this guest has. |
-| `QT_RDMA_DEVICE` | Its verbs device; empty unless the fleet was booted with `wait-for: rdma`. |
+| `QT_RDMA_DEVICE` | Its verbs device, the one whose network device carries `QT_RDMA_IP`; empty unless the fleet was booted with `wait-for: rdma`. |
 | `QT_RDMA_IPS`, `QT_PEER_RDMA_IPS` | Every guest's address, and every other guest's. |
 | `QT_VM_<n>_NAME`, `QT_VM_<n>_RDMA_IP` | Guest *n*. |
+| `QT_VM_ROLE`, `QT_VM_<n>_ROLE` | This guest's role and guest *n*'s, in a fleet whose guests have roles; not set otherwise. |
+| `QT_ROLE_<ROLE>_NAMES`, `QT_ROLE_<ROLE>_RDMA_IPS` | The guests of a role and their addresses, e.g. `QT_ROLE_SERVER_RDMA_IPS`. |
 
 With one guest the output streams live. With more, the script runs on all
 of them in parallel and each guest's output is printed as its own group

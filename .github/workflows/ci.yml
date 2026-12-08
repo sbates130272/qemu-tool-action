@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Syntax
         run: |
@@ -42,6 +44,11 @@ jobs:
       # action.yml, as well as the workflows themselves.
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
+      # The workflows and action.yml, read for what a workflow can leak or
+      # be made to run. --offline: nothing is looked up, so no token.
+      - name: zizmor
+        run: pipx run zizmor==1.33.1 --offline --color=always .
 
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
@@ -64,6 +71,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Note the runner's python3
         run: echo "PY_BEFORE=$(command -v python3)" >> "$GITHUB_ENV"
@@ -115,6 +124,8 @@ jobs:
         -v /var/lib/qemu-tool:/var/lib/qemu-tool
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Note the image's python3
         run: echo "PY_BEFORE=$(command -v python3)" >> "$GITHUB_ENV"
@@ -165,6 +176,8 @@ jobs:
             version: 3.1.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: install
         id: install
@@ -211,6 +224,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: install
         id: install
@@ -240,6 +255,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # One guest: four vCPUs is the RDMA driver's floor and a hosted runner
       # has four cores. Cut down by an overlay file, which is how a caller
@@ -389,6 +406,8 @@ jobs:
         ref: [v2.1.0, v3.0.0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: up
         id: fleet
@@ -450,6 +469,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # -F: perftest's CPU-frequency calibration is noisy on a busy host,
       # and without it a run that moved every byte can still exit 1.
@@ -577,6 +598,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The pulled image, the copy the kernel goes into and the guest's
       # overlay are about 16 GiB together.

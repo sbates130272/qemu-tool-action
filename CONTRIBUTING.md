@@ -16,7 +16,7 @@ tests/test_release.sh                   # the release workflow's tag logic
 The action is `action.yml`, three dependency-free JavaScript shims, and
 `qemu_tool_action.py`, which is standard-library Python.
 
-CI also runs `actionlint` and `shellcheck`, and boots guests through the
+CI also runs `actionlint`, `zizmor` and `shellcheck`, and boots guests through the
 action on a hosted runner; `.github/workflows/ci.yml` says what each job
 holds.
 

@@ -1,0 +1,4 @@
+rules:
+  # CI tests the action of this checkout with `uses: ./`.
+  self-repository:
+    disable: true
