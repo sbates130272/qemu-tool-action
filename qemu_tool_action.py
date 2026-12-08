@@ -506,7 +506,9 @@ def install_qemu_tool(base: Path) -> dict[str, str]:
     set_output("qemu-tool-sha", source["sha"])
     set_output("qemu-tool-checkout", source["checkout"])
     return {"tool": tool, "python": tool_python(tool), "version": version_text,
-            "sha": source["sha"]}
+            "sha": source["sha"], "checkout": source["checkout"],
+            "source": inp("qemu-tool-source") if source.get("kind") == "source"
+            else ""}
 
 
 # What the stack's own containers run. Every qemu container starts by
@@ -728,6 +730,132 @@ def overlay_elements() -> dict[str, str]:
     return elements
 
 
+# The kernel inputs and the fleet XML element each becomes.
+_KERNEL_INPUTS = (("kernel-url", "bake-kernel-url"),
+                  ("kernel-sha256", "bake-kernel-sha256"),
+                  ("kernel-debs", "bake-kernel-debs"),
+                  ("kernel-release", "bake-kernel-release"))
+# What quick-start needs on PATH to install a kernel: it boots the guest
+# image once on the runner, outside the stack's containers.
+APT_FOR_KERNEL = {"qemu-system-x86_64": "qemu-system-x86"}
+
+
+def kernel_elements(against: Path | None = None) -> dict[str, str]:
+    """The <bake-kernel-*> elements the kernel inputs ask for, or {}.
+
+    Checked here as qemu-tool checks them, so that a missing checksum is
+    reported before anything is installed. kernel-debs is the caller's
+    path, written against the workspace, and quick-start runs elsewhere.
+    """
+    given = {name: inp(name) for name, _ in _KERNEL_INPUTS}
+    if not any(given.values()):
+        return {}
+    url, sha, debs, release = (given[name] for name, _ in _KERNEL_INPUTS)
+    if url and debs:
+        raise Failure("kernel-url and kernel-debs each name the kernel to "
+                      "install; give one")
+    if not (url or debs):
+        raise Failure("kernel-sha256 and kernel-release describe a kernel, "
+                      "and neither kernel-url nor kernel-debs names one")
+    if not release:
+        raise Failure("kernel-release is needed with kernel-url or "
+                      "kernel-debs: the `uname -r` the kernel boots as, "
+                      "e.g. 7.2.6-dmabuf")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+_~-]*", release):
+        raise Failure(f"kernel-release is not a kernel release: {release!r}")
+    if url:
+        if not re.fullmatch(r"https?://[^\s/]+/\S+", url):
+            raise Failure(f"kernel-url is not an http or https URL of a "
+                          f"file: {url!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise Failure("kernel-url needs kernel-sha256, the file's "
+                          "sha256 as 64 lower-case hexadecimal digits: a "
+                          "downloaded kernel is installed only after its "
+                          "checksum has been checked")
+    else:
+        if sha:
+            raise Failure("kernel-sha256 goes with kernel-url; a directory "
+                          "of packages has no checksum")
+        path = ((against or Path.cwd()) / Path(debs).expanduser()).resolve()
+        if not path.is_dir() or not any(
+                p.name.startswith("linux-image") and p.suffix == ".deb"
+                for p in path.iterdir()):
+            raise Failure(f"kernel-debs {path} is not a directory holding "
+                          "a linux-image .deb")
+        given["kernel-debs"] = str(path)
+    return {element: given[name] for name, element in _KERNEL_INPUTS
+            if given[name]}
+
+
+_KERNEL_KNOWN = """from qemu_tool.fleet_xml import KNOWN_ELEMENTS
+print("bake-kernel-url" in KNOWN_ELEMENTS)
+"""
+
+
+def kernel_checkout(tool: dict, base: Path) -> Path:
+    """The qemu-minimal checkout whose playbook installs the kernel.
+
+    qemu-tool as installed carries no playbook. With qemu-tool-ref the
+    checkout is the one that was fetched; with qemu-tool-source it is the
+    tree the source is in; otherwise the tag of the installed release is
+    fetched, so that the playbook is the one that release was tested with.
+    """
+    known = quiet([tool["python"], "-c", _KERNEL_KNOWN])
+    if known.returncode != 0 or known.stdout.strip() != "True":
+        raise Failure(f"qemu-tool {tool['version']} cannot install a kernel "
+                      "into the guests: it has no <bake-kernel-url>. Use "
+                      "3.1.0 or later, or qemu-tool-ref.")
+    candidates = []
+    if tool.get("checkout"):
+        candidates.append(Path(tool["checkout"]))
+    if tool.get("source"):
+        candidates.append(Path(tool["source"]).expanduser().resolve().parent)
+    for candidate in candidates:
+        if (candidate / "ansible" / "playbooks"
+                / "vm-rocm-golden.yml").is_file():
+            return candidate
+    clone, _ = fetch_ref(base, f"v{tool['version']}")
+    if not (clone / "ansible" / "playbooks" / "vm-rocm-golden.yml").is_file():
+        raise Failure(f"qemu-minimal v{tool['version']} has no "
+                      "ansible/playbooks/vm-rocm-golden.yml")
+    return clone
+
+
+def setup_kernel_host() -> None:
+    """Install what the one boot outside the stack needs, where it can be."""
+    missing = sorted({pkg for tool, pkg in APT_FOR_KERNEL.items()
+                      if shutil.which(tool) is None})
+    if not missing:
+        return
+    root = sudo()
+    if root is None or shutil.which("apt-get") is None:
+        raise Failure("installing a kernel boots the guest image once on "
+                      f"the runner, which needs {', '.join(missing)}; it is "
+                      "missing and cannot be installed here")
+    apt = root + ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get"]
+    run(apt + ["update", "-q"], check=False)
+    run(apt + ["install", "-y", "-q", "--no-install-recommends", *missing])
+
+
+def check_kernels(manifest: list[dict], release: str) -> None:
+    """Every guest runs the kernel that was asked for, or the step fails.
+
+    A guest that came up on the image's own kernel passes every test a
+    kernel job runs, for the kernel it was not written to test.
+    """
+    wrong = []
+    for vm in manifest:
+        said = bounded(ssh_base(vm) + ["uname -r"], 60)
+        got = said.stdout.strip() if said.returncode == 0 else "no answer"
+        vm["kernel"] = got
+        say(f"  {vm['name']}: kernel {got}")
+        if got != release:
+            wrong.append(f"{vm['name']} runs {got}")
+    if wrong:
+        raise Failure(f"the guests were to run kernel {release}, and "
+                      + "; ".join(wrong))
+
+
 def sized_by_caller(elements: dict[str, str]) -> bool:
     return bool(set(_SIZES) & set(elements))
 
@@ -922,8 +1050,12 @@ def parse_inventory(text: str) -> tuple[dict[str, str], list[dict]]:
                 shared[key] = value
             continue
         if indent == hosts_indent + 2:
-            current = {"name": key, "nics": [], "nic_ips": []}
-            hosts.append(current)
+            # A fleet whose guests have roles names each guest again under
+            # a group for its role. It is still one guest.
+            current = next((h for h in hosts if h["name"] == key), None)
+            if current is None:
+                current = {"name": key, "nics": [], "nic_ips": []}
+                hosts.append(current)
         elif current is not None:
             if stripped.startswith("- "):
                 current["nics"].append({})
@@ -1861,6 +1993,8 @@ def wait_and_publish(state: dict, manifest: list[dict], wait_for: str,
     if wait_for != "none":
         with group("Wait for the guests"):
             wait_for_ssh(state, manifest, deadline)
+            if state.get("kernel"):
+                check_kernels(manifest, state["kernel"])
             if wait_for == "rdma":
                 wait_for_rdma(manifest, deadline)
         if gpus != "false":
@@ -1873,6 +2007,9 @@ def wait_and_publish(state: dict, manifest: list[dict], wait_for: str,
                     say(f"  {vm['name']}: GPU {vm['gpu']}")
     elif gpus != "false":
         say("wait-for: none, so the emulated GPUs are left unprobed")
+    if wait_for == "none" and state.get("kernel"):
+        warn("wait-for: none, so nothing checked that the guests run "
+             f"kernel {state['kernel']}")
     publish(state, manifest)
     summarise(state, manifest, time.monotonic() - started,
               str(gpu_failure or ""))
@@ -1896,12 +2033,22 @@ def op_up(base: Path) -> None:
                       "letters, digits, - and _ (it is the compose project "
                       "name)")
     elements = overlay_elements()
+    kernel = kernel_elements()
+    elements.update(kernel)
     containers = inp("container-qemu-tool", "runner")
     if containers not in ("runner", "pypi"):
         raise Failure("container-qemu-tool must be runner or pypi, not "
                       f"{containers!r}")
     extra = absolute_paths(shlex.split(inp("extra-args")), Path.cwd())
     tool = op_install(base)
+    checkout = None
+    if kernel:
+        with group("Prepare to install the kernel"):
+            checkout = kernel_checkout(tool, base)
+            say(f"kernel {kernel['bake-kernel-release']} will be installed "
+                f"by the playbook in {checkout}")
+            if flag("setup-host", True):
+                setup_kernel_host()
     state = {
         "state_file": str(state_path(base, stack)),
         "stack_name": stack,
@@ -1924,6 +2071,7 @@ def op_up(base: Path) -> None:
         "gpu_mode": gpus,
         "metrics": flag("metrics"),
         "diagnostics": flag("diagnostics"),
+        "kernel": kernel.get("bake-kernel-release", ""),
     }
     action_dir = Path(state["state_file"]).parent
     action_dir.mkdir(parents=True, exist_ok=True)
@@ -1963,7 +2111,8 @@ def op_up(base: Path) -> None:
         else:
             say(f"the stack's containers will run this qemu-tool ({placed})")
         found = checkout_above(package, action_dir)
-        if found is not None and found != package.parent.parent:
+        if (found is not None and found != package.parent.parent
+                and checkout is None):
             # quick-start will find it too and hand the containers its
             # qemu/ instead, whatever was installed or asked for.
             warn(f"work-dir, or the qemu-tool on PATH, is inside the "
@@ -2003,6 +2152,10 @@ def op_up(base: Path) -> None:
         command.append("--in-network")
     if flag("clean-overlays", True):
         command.append("--clean-overlays")
+    if checkout is not None:
+        # The playbook that installs the kernel. quick-start also gives the
+        # stack's containers this tree's qemu/, which is the same release.
+        command += ["--repo-root", str(checkout)]
     command += extra
     with group("Boot the fleet"):
         subprocess.run(["df", "-h", state["images_dir"]], check=False)

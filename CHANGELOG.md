@@ -7,6 +7,34 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+### Added
+
+- `kernel-url` with `kernel-sha256`, or `kernel-debs`, and `kernel-release`
+  boot the guests on a kernel of your own. The inputs become the fleet's
+  `<bake-kernel-*>` elements; `qemu-tool quick-start up` then installs the
+  kernel into a copy of the guest image, building the image's drivers
+  (amdgpu, the RDMA NIC, P4 and SDXI) for it, and the guests are overlays
+  of that copy. The step fails unless every guest reports that release
+  from `uname -r`. It needs qemu-tool 3.1.0 or later, which the default gives, and
+  a qemu-minimal checkout for the playbook: the one `qemu-tool-ref`
+  fetched, the tree `qemu-tool-source` is in, or else the tag of the
+  installed release, which the action fetches. `setup-host` installs
+  `qemu-system-x86` for the one boot that runs outside the stack's
+  containers. CI boots one guest on kernel-tools' `7.2.6-dmabuf2` this
+  way (`boot-kernel`).
+
+### Fixed
+
+- A fleet whose guests have roles, which is qemu-tool 3.1's `storage`
+  flavor, was read as twice as many guests as it has: its inventory names
+  each guest again under a group for its role.
+
+### Changed
+
+- CI installs from the `v3.1.0` tag of qemu-minimal as well as `v2.1.0`
+  and `v3.0.0`. The default range, `>=2.1,<4`, is unchanged and now
+  resolves to 3.1.0.
+
 ## [2.2.0] - 2026-11-23
 
 qemu-tool 3 by default, and four things a downstream CI asked for: a

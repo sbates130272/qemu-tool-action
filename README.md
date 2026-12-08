@@ -273,6 +273,65 @@ every guest ends as `loaded`, and the error names each guest that did not
 and the status it was left in. Use `optional` when a job should run with
 or without one and reads `vm-manifest` to find out which.
 
+## A kernel of your own
+
+For a job that tests a Linux kernel against the emulated devices. Give the
+action the kernel and the guests boot it, with every driver the guest image
+carries built for it:
+
+```yaml
+- uses: sbates130272/qemu-tool-action@v2
+  with:
+    kernel-url: https://example.com/kernels/kernel-7.2.6.tar
+    kernel-sha256: SHA256_OF_THE_TAR_FILE     # 64 hexadecimal digits
+    kernel-release: 7.2.6-dmabuf
+    run: uname -r && ./run-kernel-tests.sh
+```
+
+or, for a kernel the job itself built:
+
+```yaml
+- run: make -C linux -j"$(nproc)" bindeb-pkg LOCALVERSION=-mine
+- uses: sbates130272/qemu-tool-action@v2
+  with:
+    kernel-debs: .          # where bindeb-pkg left the .deb files
+    kernel-release: 7.2.6-mine
+```
+
+What happens, and what it needs:
+
+- **The kernel is installed into a copy of the guest image, once.**
+  `qemu-tool quick-start up` pulls the published image, boots a
+  copy-on-write image on top of it on the runner with no device, and runs
+  the kernel plays of qemu-minimal's `vm-rocm-golden.yml` there: the
+  kernel is installed, amdgpu, the RDMA NIC driver, P4 and SDXI are built
+  for it, and the image's old kernel is removed. The guests are overlays
+  of that copy. Allow 15 to 30 minutes on top of the usual boot. The copy
+  is in `images-dir`, named for the guest image and the kernel, and is
+  found again by a later run that kept the directory.
+- **The step fails unless every guest runs `kernel-release`**, read from
+  `uname -r` once the guests answer SSH. A guest that fell back to the
+  image's own kernel would pass a kernel job's tests for the wrong kernel.
+- **The packages** are a `linux-image` that carries its own modules and a
+  `linux-headers`, which is what the kernel tree's `bindeb-pkg` makes.
+  Ubuntu's mainline builds split the modules into a third package and are
+  not installable this way.
+- **The kernel version** has to be the one the guest image's drivers are
+  built from, 7.2 today: the same major and minor, any patches or local
+  version. Another version is refused before the kernel is downloaded.
+- **qemu-tool** has to be 3.1.0 or later, the first release that knows
+  `<bake-kernel-url>`; an older one is refused. The default gives it. The playbook comes from a qemu-minimal checkout: the one
+  `qemu-tool-ref` fetched, the tree `qemu-tool-source` is in, or the tag
+  of the installed release, fetched for this.
+- **The runner** needs KVM, Docker for the stack as always, and
+  `qemu-system-x86`, `ansible-core` and `git`, which `setup-host`
+  installs. The playbook installs its Ansible collections from Galaxy and
+  GitHub.
+
+`fleet:` lines can set the same `bake-kernel-*` elements, and so can a
+file named by `xml-overlay`; the inputs resolve `kernel-debs` against the
+workspace and check the guests afterwards, which those do not.
+
 ## Operations
 
 | `operation` | What it does |
@@ -537,6 +596,10 @@ All are optional.
 | `vm-count` | fleet's own | Number of guests; 2 for the default flavor. |
 | `vcpus`, `vmem` | see `size-from-host` | Per guest; `vmem` in MiB. |
 | `fleet` | | Other fleet elements, `element: value` per line. Applied last. |
+| `kernel-url` | | Tar file of a `linux-image` and a `linux-headers` package for the guests to boot. Needs `kernel-sha256` and `kernel-release`. See [A kernel of your own](#a-kernel-of-your-own). |
+| `kernel-sha256` | | sha256 of the `kernel-url` file. |
+| `kernel-debs` | | In place of `kernel-url`: a directory of those packages on the runner, relative to the workspace. |
+| `kernel-release` | | The `uname -r` the kernel boots as. The step fails unless every guest runs it. |
 | `size-from-host` | `auto` | `auto`: size guests from the runner (4 to 8 vCPUs, 4 to 8 GiB) unless `vcpus`, `vmem`, `fleet` or a file of yours sets a size. `true`: also override sizes in your files. `false`: never. |
 | `metrics` | `false` | Also start Prometheus, Grafana and log collection. |
 | `clean-overlays` | `true` | Fresh guest disks rather than ones an earlier job left. |
@@ -571,7 +634,7 @@ All are optional.
 
 | Output | |
 | --- | --- |
-| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`. |
+| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`, and `kernel` (what `uname -r` said) when a kernel was asked for. |
 | `vm-names`, `vm-count` | Guest names, space separated; and how many. |
 | `ssh-config` | An ssh config naming every guest, by its name, by `vm1`, `vm2`, ... and by your `ssh-aliases`. |
 | `inventory` | An Ansible inventory of the guests. |
