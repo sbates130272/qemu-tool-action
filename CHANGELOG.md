@@ -15,8 +15,8 @@ that follow the newest matching release.
   kernel into a copy of the guest image, building the image's drivers
   (amdgpu, the RDMA NIC, P4 and SDXI) for it, and the guests are overlays
   of that copy. The step fails unless every guest reports that release
-  from `uname -r`. It needs qemu-tool 3.1.0 or later, which the default gives, and
-  a qemu-minimal checkout for the playbook: the one `qemu-tool-ref`
+  from `uname -r`. It needs qemu-tool 3.1.0 or later, which the default
+  gives, and a qemu-minimal checkout for the playbook: the one `qemu-tool-ref`
   fetched, the tree `qemu-tool-source` is in, or else the tag of the
   installed release, which the action fetches. `setup-host` installs
   `qemu-system-x86` for the one boot that runs outside the stack's
@@ -34,6 +34,12 @@ that follow the newest matching release.
 - CI installs from the `v3.1.0` tag of qemu-minimal as well as `v2.1.0`
   and `v3.0.0`. The default range, `>=2.1,<4`, is unchanged and now
   resolves to 3.1.0.
+- The README has badges, a list of its contents and a "Help" section.
+  "Migrating from v1" moved to `docs/migrating-from-v1.md` and
+  "Development" to `CONTRIBUTING.md`. New: `SECURITY.md`, an issue form
+  and a pull request template.
+- CI pins the actions it uses to commits and `actionlint` to a release,
+  and a scheduled run that fails opens an issue, or adds to the open one.
 
 ## [2.2.0] - 2026-11-23
 
@@ -204,7 +210,7 @@ job ends:
 **This is a breaking release.** Nothing moves `@v1`, but `@v1` installs the
 latest `qemu-tool` unless told otherwise, which is now 2.x, so a workflow
 that stays on `@v1` has to set `qemu-tool-version` to a 1.x release. See
-[Migrating from v1](https://github.com/sbates130272/qemu-tool-action#migrating-from-v1).
+[Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md).
 
 ### Added
 

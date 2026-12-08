@@ -1,5 +1,10 @@
 # qemu-tool-action
 
+[![CI](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sbates130272/qemu-tool-action?sort=semver)](https://github.com/sbates130272/qemu-tool-action/releases/latest)
+[![Marketplace](https://img.shields.io/badge/marketplace-qemu--tool-blue?logo=github)](https://github.com/marketplace/actions/qemu-tool)
+[![License: MIT](https://img.shields.io/github/license/sbates130272/qemu-tool-action)](https://github.com/sbates130272/qemu-tool-action/blob/main/LICENSE)
+
 Boot a fleet of QEMU guests inside a GitHub Actions job, each with emulated
 ROCm GPUs, RDMA NICs and NVMe, run your tests in them, and have them torn
 down when the job ends. The fleet is described by fleet XML: one that
@@ -34,6 +39,26 @@ That one step:
 
 A post step collects the logs and removes the stack, whether the job passed
 or not. With no fleet named, as above, it is qemu-tool's default one.
+
+**Contents:**
+[Requirements](#requirements) ·
+[Which fleet](#which-fleet) ·
+[Which qemu-tool](#which-qemu-tool) ·
+[The default fleet's guests](#the-default-fleets-guests) ·
+[A kernel of your own](#a-kernel-of-your-own) ·
+[Operations](#operations) ·
+[Examples](#examples) ·
+[Inputs](#inputs) ·
+[Outputs](#outputs) ·
+[What the script sees](#what-the-script-sees) ·
+[Time and disk](#time-and-disk) ·
+[Compatibility](#compatibility) ·
+[Limits](#limits) ·
+[Container jobs](#container-jobs) ·
+[Troubleshooting](#troubleshooting) ·
+[Security](#security) ·
+[Versioning](#versioning) ·
+[Help](#help)
 
 ## Requirements
 
@@ -320,7 +345,8 @@ What happens, and what it needs:
   built from, 7.2 today: the same major and minor, any patches or local
   version. Another version is refused before the kernel is downloaded.
 - **qemu-tool** has to be 3.1.0 or later, the first release that knows
-  `<bake-kernel-url>`; an older one is refused. The default gives it. The playbook comes from a qemu-minimal checkout: the one
+  `<bake-kernel-url>`; an older one is refused. The default gives it.
+  The playbook comes from a qemu-minimal checkout: the one
   `qemu-tool-ref` fetched, the tree `qemu-tool-source` is in, or the tag
   of the installed release, fetched for this.
 - **The runner** needs KVM, Docker for the stack as always, and
@@ -720,7 +746,9 @@ self-hosted runner `images-dir` persists and the backing image is reused.
   a fleet of your own pins what its own XML pins.
 - **`@v1`** wrapped qemu-tool 1.x and is not maintained. It installs the
   latest qemu-tool unless told otherwise, which is no longer a 1.x
-  release, so a workflow still on `@v1` has to set `qemu-tool-version` to a 1.x release; see below.
+  release, so a workflow still on `@v1` has to set `qemu-tool-version` to
+  a 1.x release; see
+  [Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md).
 
 ### From qemu-tool 2.x to 3.x
 
@@ -838,26 +866,13 @@ reach.
 `qemu-tool-ref` runs code from the repository and ref you name. Give it a
 full commit SHA, or a tag you trust not to move, rather than a branch.
 
-## Migrating from v1
+`@v2` is a tag that moves with each release. A job that must run exactly
+the code it was reviewed with pins the action to a commit instead, with
+the release it is in a comment for Dependabot to keep up to date:
+`uses: sbates130272/qemu-tool-action@<full commit SHA> # v2.x.y`.
 
-v1 wrapped individual `qemu-tool` 1.x subcommands and loaded env-files.
-`qemu-tool` 2.0 replaced env-files with fleet XML and renamed the stacks, so
-v2 is a different action rather than an update:
-
-| v1 | v2 |
-| --- | --- |
-| `operation: gen-vm` / `run-vm` / `gen-compose` / `compose` with per-flag inputs | `operation: command` with `args`, or `operation: install` and a `run:` step |
-| `env-file` | `xml` (fleet XML), `xml-overlay` and `fleet` |
-| `stack`, `compose-profiles`, `compose-args` | `flavor` / `xml`; `metrics: true` for the metrics profile |
-| `wait-for-healthy` | `wait-for: ssh` (default) or `rdma` |
-| `vm-manifest` output | Same name; entries gain host, user, key, RDMA and GPU fields, and `image_path` is gone |
-| `vcpus`, `vmem`, `extra-args`, `wait-timeout` | Same names, new meaning: the size of every guest, flags for `quick-start up`, and the wait for the guests (default 900 s, was 120) |
-
-A workflow that stays on `@v1` must set `qemu-tool-version` to a 1.x
-release: v1 installs the latest `qemu-tool` by default, which is no longer
-1.x, and v1's command lines no longer match it. That pins the runner only. The
-containers of a 1.x stack install the latest release themselves, so a v1
-fleet that starts containers is not kept working by the pin; move to `@v2`.
+To report a vulnerability, see
+[SECURITY.md](https://github.com/sbates130272/qemu-tool-action/blob/main/SECURITY.md).
 
 ## Versioning
 
@@ -867,18 +882,16 @@ major); `@v2` follows the newest 2.x release. Changes are listed in
 how a release is cut is in
 [RELEASING.md](https://github.com/sbates130272/qemu-tool-action/blob/main/RELEASING.md).
 
-## Development
+## Help
 
-```bash
-python3 -m unittest discover -s tests   # no runner, no guest
-tests/smoke.sh                          # installs qemu-tool into a scratch dir,
-                                        # renders every fleet it ships
-tests/smoke.sh ../qemu-minimal/qemu     # the same, against a checkout
-tests/test_release.sh                   # the release workflow's tag logic
-```
-
-The action is `action.yml`, three dependency-free JavaScript shims, and
-`qemu_tool_action.py`, which is standard-library Python.
+Questions and bug reports go to
+[the issue tracker](https://github.com/sbates130272/qemu-tool-action/issues); a report
+is easiest to act on with the step's log and, from `diagnostics: true`,
+the logs artifact. `@v2` is the maintained line. Moving a workflow from
+`@v1` is in
+[Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md),
+and working on the action itself in
+[CONTRIBUTING.md](https://github.com/sbates130272/qemu-tool-action/blob/main/CONTRIBUTING.md).
 
 ## License
 
