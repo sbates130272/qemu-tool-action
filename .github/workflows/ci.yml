@@ -5,6 +5,11 @@ name: qemu-tool-action - CI
 # commit here.
 on:
   workflow_dispatch:
+    inputs:
+      report-test:
+        description: Fail a job on purpose, to see the report job open its issue
+        type: boolean
+        default: false
   pull_request:
     branches:
       - main
@@ -929,10 +934,24 @@ jobs:
   # A scheduled run fails with no commit and no pull request to show it
   # on: a qemu-tool release, or a guest image that moved. One issue is
   # opened and later failures are added to it, until someone closes it.
+  # Fails, and only when asked to: the one way to see `report` below work
+  # without waiting for a scheduled run to break.
+  report-test:
+    name: Fail on purpose
+    if: github.event_name == 'workflow_dispatch' && inputs.report-test
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::failed on purpose, by the report-test input"
+          exit 1
+
   report:
     name: Report a scheduled failure
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      failure() && (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.report-test))
     needs:
+      - report-test
       - lint
       - operations
       - container
@@ -960,7 +979,7 @@ jobs:
           set -eu
           failed=$(printf '%s' "$NEEDS" | jq -r \
             'to_entries | map(select(.value.result == "failure") | "- `\(.key)`") | join("\n")')
-          body=$(printf 'The scheduled run failed: %s\n\n%s\n' "$RUN_URL" "$failed")
+          body=$(printf 'This run failed: %s\n\n%s\n' "$RUN_URL" "$failed")
           number=$(gh issue list --state open --search "in:title \"$TITLE\"" \
             --json number,title \
             --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty")

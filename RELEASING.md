@@ -27,9 +27,9 @@ GitHub only updates from the release's web page.
 
    A tag on a `release/*` branch is released by the workflow on that
    branch, not the one on `main`. A release branch cut from 2.0.0 or later
-   has this workflow. `release/v1` does not: its workflow only moves `v1`
-   and `v1.0`, so after pushing a v1.x.y tag create the GitHub Release by
-   hand with `gh release create v1.x.y --verify-tag --latest=false
+   has this workflow. There is no `release/v1`; one cut from `v1.0.0`
+   would not have it: that tag's workflow only moves `v1` and `v1.0`, so
+   after pushing a v1.x.y tag create the GitHub Release by hand with `gh release create v1.x.y --verify-tag --latest=false
    --notes-file <file>`.
 
 4. By hand, as the repository owner (needs two-factor authentication and the
