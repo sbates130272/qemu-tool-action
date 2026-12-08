@@ -1,0 +1,54 @@
+name: qemu-tool-action - Scorecard
+
+# OpenSSF Scorecard: a weekly audit of the repository's own practices
+# (pinned actions, token permissions, branch protection and the like). The
+# results go to the code scanning tab and to scorecard.dev, which is where
+# the README's badge reads them from.
+#
+# scorecard.dev accepts results only from a workflow of this shape: no
+# top-level env or write permissions, and in the job nothing but the four
+# actions below. A `run:` step here makes it refuse them.
+on:
+  branch_protection_rule:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '41 6 * * 2'
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # To upload to the code scanning tab.
+      security-events: write
+      # To sign the results scorecard.dev is sent.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Keep the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
