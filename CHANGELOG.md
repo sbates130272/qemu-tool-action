@@ -15,16 +15,31 @@ that follow the newest matching release.
   kernel into a copy of the guest image, building the image's drivers
   (amdgpu, the RDMA NIC, P4 and SDXI) for it, and the guests are overlays
   of that copy. The step fails unless every guest reports that release
-  from `uname -r`. It needs qemu-tool 3.1.0 or later, which the default gives, and
-  a qemu-minimal checkout for the playbook: the one `qemu-tool-ref`
+  from `uname -r`. It needs qemu-tool 3.1.0 or later, which the default
+  gives, and a qemu-minimal checkout for the playbook: the one `qemu-tool-ref`
   fetched, the tree `qemu-tool-source` is in, or else the tag of the
   installed release, which the action fetches. `setup-host` installs
   `qemu-system-x86` for the one boot that runs outside the stack's
   containers. CI boots one guest on kernel-tools' `7.2.6-dmabuf2` this
   way (`boot-kernel`).
 
+- Roles, for a fleet whose guests have them, which is qemu-tool 3.1's
+  `storage` flavor (`client` and `server`): `run-on` takes a role, each
+  `vm-manifest` entry and the `inventory` output have `role`, the summary
+  has a Role column, and a script sees `QT_VM_ROLE`, `QT_VM_<n>_ROLE`,
+  `QT_ROLE_<ROLE>_NAMES` and `QT_ROLE_<ROLE>_RDMA_IPS`. The README lists
+  the flavor.
+
 ### Fixed
 
+- `rdma_device` and `QT_RDMA_DEVICE` are the verbs device whose network
+  device carries the guest's own address (`rdma_ip`). They were the first
+  device the guest lists, which a `<devices>` block can make another
+  NIC's. A guest with several devices is given a minute for the address
+  to appear before the first is taken.
+- `qemu-tool compose up` through `operation: command` starts the stack's
+  containers on the qemu-tool the action placed, as `up` does. They
+  installed whatever PyPI's latest was.
 - A fleet whose guests have roles, which is qemu-tool 3.1's `storage`
   flavor, was read as twice as many guests as it has: its inventory names
   each guest again under a group for its role.
@@ -34,6 +49,17 @@ that follow the newest matching release.
 - CI installs from the `v3.1.0` tag of qemu-minimal as well as `v2.1.0`
   and `v3.0.0`. The default range, `>=2.1,<4`, is unchanged and now
   resolves to 3.1.0.
+- The README has badges, one of them the range of qemu-tool this release
+  drives, a list of its contents, a picture of the step
+  summary and a "Help" section.
+  "Migrating from v1" moved to `docs/migrating-from-v1.md` and
+  "Development" to `CONTRIBUTING.md`. New: `SECURITY.md`, an issue form
+  and a pull request template.
+- CI pins the actions it uses to commits and `actionlint` to a release,
+  and a scheduled run that fails opens an issue, or adds to the open one.
+  `zizmor` reads the workflows in the lint job; for it, the checkouts no
+  longer keep the job's token and Dependabot waits seven days on a new
+  release.
 
 ## [2.2.0] - 2026-11-23
 
@@ -204,7 +230,7 @@ job ends:
 **This is a breaking release.** Nothing moves `@v1`, but `@v1` installs the
 latest `qemu-tool` unless told otherwise, which is now 2.x, so a workflow
 that stays on `@v1` has to set `qemu-tool-version` to a 1.x release. See
-[Migrating from v1](https://github.com/sbates130272/qemu-tool-action#migrating-from-v1).
+[Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md).
 
 ### Added
 

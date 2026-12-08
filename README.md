@@ -1,5 +1,11 @@
 # qemu-tool-action
 
+[![CI](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sbates130272/qemu-tool-action?sort=semver)](https://github.com/sbates130272/qemu-tool-action/releases/latest)
+[![Marketplace](https://img.shields.io/badge/marketplace-qemu--tool-blue?logo=github)](https://github.com/marketplace/actions/qemu-tool)
+[![qemu-tool](https://img.shields.io/badge/qemu--tool-%3E%3D2.1%2C%3C4-blue)](https://github.com/sbates130272/qemu-tool-action#which-qemu-tool)
+[![License: MIT](https://img.shields.io/github/license/sbates130272/qemu-tool-action)](https://github.com/sbates130272/qemu-tool-action/blob/main/LICENSE)
+
 Boot a fleet of QEMU guests inside a GitHub Actions job, each with emulated
 ROCm GPUs, RDMA NICs and NVMe, run your tests in them, and have them torn
 down when the job ends. The fleet is described by fleet XML: one that
@@ -34,6 +40,30 @@ That one step:
 
 A post step collects the logs and removes the stack, whether the job passed
 or not. With no fleet named, as above, it is qemu-tool's default one.
+
+The step's summary says what came up, here for two guests:
+
+![The step summary of a two-guest job: a table of the guests, with each one's SSH address, user, GPU status, RDMA device and RDMA address](https://raw.githubusercontent.com/sbates130272/qemu-tool-action/main/docs/images/step-summary.png)
+
+**Contents:**
+[Requirements](#requirements) ·
+[Which fleet](#which-fleet) ·
+[Which qemu-tool](#which-qemu-tool) ·
+[The default fleet's guests](#the-default-fleets-guests) ·
+[A kernel of your own](#a-kernel-of-your-own) ·
+[Operations](#operations) ·
+[Examples](#examples) ·
+[Inputs](#inputs) ·
+[Outputs](#outputs) ·
+[What the script sees](#what-the-script-sees) ·
+[Time and disk](#time-and-disk) ·
+[Compatibility](#compatibility) ·
+[Limits](#limits) ·
+[Container jobs](#container-jobs) ·
+[Troubleshooting](#troubleshooting) ·
+[Security](#security) ·
+[Versioning](#versioning) ·
+[Help](#help)
 
 ## Requirements
 
@@ -93,7 +123,7 @@ the elements it sets and leaves the rest.
 ### The shipped fleets
 
 `flavor` takes the name of any fleet the installed qemu-tool ships;
-`qemu-tool quick-start --help` lists them. qemu-tool 3.0.0 has:
+`qemu-tool quick-start --help` lists them. qemu-tool 3.1.0 has:
 
 | `flavor` | Guests | Each guest has |
 | --- | --- | --- |
@@ -101,12 +131,19 @@ the elements it sets and leaves the rest.
 | `mi355x` | 4 | 8 GPUs, 8 NICs and 8 PCIe switches |
 | `helios` | 1 | 4 GPUs, 8 NICs, one SDXI device |
 | `xio` | 1 | 2 GPUs, 2 NICs, an NVMe namespace and an SPDK NVMe controller; not in 2.1.0 |
+| `storage` | 2 | a `client` with one GPU, three NICs and one NVMe namespace, and a `server` with no GPU, one NIC and 24 NVMe namespaces; not before 3.1.0 |
 
 A flavor added after the qemu-tool you install is refused, with the names
 that version does have. This action boots a fleet and prepares its GPUs; it
 does not run the further guest setup some flavors have a playbook for, as
 `xio` has for rocm-xio. Its CI boots the `default` flavor and a fleet of
-its own; the other three are rendered there, not booted.
+its own; the other four are rendered there, not booted.
+
+The guests of `storage` have roles. `run-on: server` names the guests of
+a role, each `vm-manifest` entry has a `role`, and a script finds the
+other side by `QT_ROLE_SERVER_RDMA_IPS`; see
+[What the script sees](#what-the-script-sees). Its server has no GPU, so
+`gpu: required` fails there.
 
 ### A fleet of your own
 
@@ -320,7 +357,8 @@ What happens, and what it needs:
   built from, 7.2 today: the same major and minor, any patches or local
   version. Another version is refused before the kernel is downloaded.
 - **qemu-tool** has to be 3.1.0 or later, the first release that knows
-  `<bake-kernel-url>`; an older one is refused. The default gives it. The playbook comes from a qemu-minimal checkout: the one
+  `<bake-kernel-url>`; an older one is refused. The default gives it.
+  The playbook comes from a qemu-minimal checkout: the one
   `qemu-tool-ref` fetched, the tree `qemu-tool-source` is in, or the tag
   of the installed release, fetched for this.
 - **The runner** needs KVM, Docker for the stack as always, and
@@ -624,7 +662,7 @@ All are optional.
 | `copy` | | `source[:destination]` per line. The destination is relative to the guest home; the default is `workspace` for a directory and the home itself for a file. The whole tree is sent, `.git` included. |
 | `run` | | Bash script, run in a login shell with `set -eo pipefail`. |
 | `fetch` | | `guest-path[:local-directory]` per line, copied out after the script whether it passed or not. Relative guest paths are relative to the guest home. |
-| `run-on` | `all` | Which guests `copy`, `run` and `fetch` apply to: `all`, `first`, `last`, or guest names or indexes. |
+| `run-on` | `all` | Which guests `copy`, `run` and `fetch` apply to: `all`, `first`, `last`, or guest names, indexes or roles. |
 | `working-directory` | first `copy` destination | Remembered for later `exec` steps; else the guest home. |
 | `env` | | `KEY=VALUE` per line, for the script. |
 | **`command`** | | |
@@ -634,7 +672,7 @@ All are optional.
 
 | Output | |
 | --- | --- |
-| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`, and `kernel` (what `uname -r` said) when a kernel was asked for. |
+| `vm-manifest` | JSON array, one object per guest: `name`, `index`, `ssh_host`, `ssh_port`, `username`, `ssh_key_file`, `ssh_cmd`, `ssh_aliases`, `rdma_ip`, `rdma_ips`, `nics`, `rdma_device`, `gpu`, `kernel` (what `uname -r` said) when a kernel was asked for, and `role` when the fleet gives its guests roles. |
 | `vm-names`, `vm-count` | Guest names, space separated; and how many. |
 | `ssh-config` | An ssh config naming every guest, by its name, by `vm1`, `vm2`, ... and by your `ssh-aliases`. |
 | `inventory` | An Ansible inventory of the guests. |
@@ -650,7 +688,8 @@ All are optional.
 
 In a manifest entry, `rdma_ip` is the address of the NIC qemu-tool treats
 as the guest's own, the one on the mesh that reaches other guests;
-`rdma_ips` and `nics` (`index`, `mac`, `ip`) list every NIC. `rdma_device`
+`rdma_ips` and `nics` (`index`, `mac`, `ip`, and from qemu-tool 3.1 `id`
+and `backend`) list every NIC. `rdma_device`
 is filled in only with `wait-for: rdma`. `gpu` is the guest's
 `amdgpu-probe --status` word after the GPU step, `null` with `gpu: false`
 or `wait-for: none`.
@@ -668,9 +707,11 @@ stack from any directory.
 | `QT_VM_COUNT`, `QT_VM_NAMES` | The fleet. |
 | `QT_RDMA_IP` | This guest's RDMA address on the mesh. |
 | `QT_NIC_IPS` | The address of every NIC this guest has. |
-| `QT_RDMA_DEVICE` | Its verbs device; empty unless the fleet was booted with `wait-for: rdma`. |
+| `QT_RDMA_DEVICE` | Its verbs device, the one whose network device carries `QT_RDMA_IP`; empty unless the fleet was booted with `wait-for: rdma`. |
 | `QT_RDMA_IPS`, `QT_PEER_RDMA_IPS` | Every guest's address, and every other guest's. |
 | `QT_VM_<n>_NAME`, `QT_VM_<n>_RDMA_IP` | Guest *n*. |
+| `QT_VM_ROLE`, `QT_VM_<n>_ROLE` | This guest's role and guest *n*'s, in a fleet whose guests have roles; not set otherwise. |
+| `QT_ROLE_<ROLE>_NAMES`, `QT_ROLE_<ROLE>_RDMA_IPS` | The guests of a role and their addresses, e.g. `QT_ROLE_SERVER_RDMA_IPS`. |
 
 With one guest the output streams live. With more, the script runs on all
 of them in parallel and each guest's output is printed as its own group
@@ -720,7 +761,9 @@ self-hosted runner `images-dir` persists and the backing image is reused.
   a fleet of your own pins what its own XML pins.
 - **`@v1`** wrapped qemu-tool 1.x and is not maintained. It installs the
   latest qemu-tool unless told otherwise, which is no longer a 1.x
-  release, so a workflow still on `@v1` has to set `qemu-tool-version` to a 1.x release; see below.
+  release, so a workflow still on `@v1` has to set `qemu-tool-version` to
+  a 1.x release; see
+  [Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md).
 
 ### From qemu-tool 2.x to 3.x
 
@@ -838,26 +881,13 @@ reach.
 `qemu-tool-ref` runs code from the repository and ref you name. Give it a
 full commit SHA, or a tag you trust not to move, rather than a branch.
 
-## Migrating from v1
+`@v2` is a tag that moves with each release. A job that must run exactly
+the code it was reviewed with pins the action to a commit instead, with
+the release it is in a comment for Dependabot to keep up to date:
+`uses: sbates130272/qemu-tool-action@<full commit SHA> # v2.x.y`.
 
-v1 wrapped individual `qemu-tool` 1.x subcommands and loaded env-files.
-`qemu-tool` 2.0 replaced env-files with fleet XML and renamed the stacks, so
-v2 is a different action rather than an update:
-
-| v1 | v2 |
-| --- | --- |
-| `operation: gen-vm` / `run-vm` / `gen-compose` / `compose` with per-flag inputs | `operation: command` with `args`, or `operation: install` and a `run:` step |
-| `env-file` | `xml` (fleet XML), `xml-overlay` and `fleet` |
-| `stack`, `compose-profiles`, `compose-args` | `flavor` / `xml`; `metrics: true` for the metrics profile |
-| `wait-for-healthy` | `wait-for: ssh` (default) or `rdma` |
-| `vm-manifest` output | Same name; entries gain host, user, key, RDMA and GPU fields, and `image_path` is gone |
-| `vcpus`, `vmem`, `extra-args`, `wait-timeout` | Same names, new meaning: the size of every guest, flags for `quick-start up`, and the wait for the guests (default 900 s, was 120) |
-
-A workflow that stays on `@v1` must set `qemu-tool-version` to a 1.x
-release: v1 installs the latest `qemu-tool` by default, which is no longer
-1.x, and v1's command lines no longer match it. That pins the runner only. The
-containers of a 1.x stack install the latest release themselves, so a v1
-fleet that starts containers is not kept working by the pin; move to `@v2`.
+To report a vulnerability, see
+[SECURITY.md](https://github.com/sbates130272/qemu-tool-action/blob/main/SECURITY.md).
 
 ## Versioning
 
@@ -867,18 +897,16 @@ major); `@v2` follows the newest 2.x release. Changes are listed in
 how a release is cut is in
 [RELEASING.md](https://github.com/sbates130272/qemu-tool-action/blob/main/RELEASING.md).
 
-## Development
+## Help
 
-```bash
-python3 -m unittest discover -s tests   # no runner, no guest
-tests/smoke.sh                          # installs qemu-tool into a scratch dir,
-                                        # renders every fleet it ships
-tests/smoke.sh ../qemu-minimal/qemu     # the same, against a checkout
-tests/test_release.sh                   # the release workflow's tag logic
-```
-
-The action is `action.yml`, three dependency-free JavaScript shims, and
-`qemu_tool_action.py`, which is standard-library Python.
+Questions and bug reports go to
+[the issue tracker](https://github.com/sbates130272/qemu-tool-action/issues); a report
+is easiest to act on with the step's log and, from `diagnostics: true`,
+the logs artifact. `@v2` is the maintained line. Moving a workflow from
+`@v1` is in
+[Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md),
+and working on the action itself in
+[CONTRIBUTING.md](https://github.com/sbates130272/qemu-tool-action/blob/main/CONTRIBUTING.md).
 
 ## License
 

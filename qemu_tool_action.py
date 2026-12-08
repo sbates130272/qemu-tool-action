@@ -1135,6 +1135,10 @@ def build_manifest(state: dict) -> list[dict]:
             "rdma_device": None,
             "gpu": None,
         })
+        # Only a fleet whose guests have roles says one (qemu-tool 3.1's
+        # storage flavor: client and server).
+        if host.get("fleet_guest_role"):
+            manifest[-1]["role"] = host["fleet_guest_role"]
     return manifest
 
 
@@ -1173,20 +1177,46 @@ def wait_for_ssh(state: dict, manifest: list[dict], deadline: float) -> None:
             time.sleep(5)
 
 
+# The guest's verbs device is the one whose network device carries the
+# guest's own address ($1). A fleet with a <devices> block can list another
+# NIC first. With no address to go by, or none found yet, it is the first
+# device listed, and MATCH says which it was.
 _RDMA_PROBE = r"""
+want=$1
 command -v ibv_devinfo >/dev/null 2>&1 || { echo NOTOOL; exit 0; }
-dev=$(ibv_devinfo -l 2>/dev/null | sed -n '2p' | tr -d ' \t\r')
-[ -n "$dev" ] || { sudo -n modprobe ionic_rdma 2>/dev/null; exit 1; }
+devs=$(ibv_devinfo -l 2>/dev/null | sed '1d' | tr -d ' \t\r')
+[ -n "$devs" ] || { sudo -n modprobe ionic_rdma 2>/dev/null; exit 1; }
+dev=; match=no
+if [ -n "$want" ]; then
+  for d in $devs; do
+    for net in "${QT_SYSFS:-/sys}"/class/infiniband/"$d"/device/net/*; do
+      [ -e "$net" ] || continue
+      if ip -4 -o addr show dev "${net##*/}" 2>/dev/null \
+          | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$want"; then
+        dev=$d; match=yes; break 2
+      fi
+    done
+  done
+fi
+[ -n "$dev" ] || dev=$(printf '%s\n' "$devs" | sed -n '1p')
 ibv_devinfo -d "$dev" 2>/dev/null | grep -q PORT_ACTIVE || exit 1
 echo "DEV=$dev"
+echo "MATCH=$match"
+echo "COUNT=$(printf '%s\n' "$devs" | wc -l)"
 echo "ADDRS=$(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | tr '\n' ' ')"
 """
 
 
+_RDMA_ADDRESS_GRACE = 60
+
+
 def wait_for_rdma(manifest: list[dict], deadline: float) -> None:
     for vm in manifest:
+        active_since = None
         while True:
-            probe = bounded(ssh_base(vm) + ["bash -s"], 90, input=_RDMA_PROBE)
+            probe = bounded(ssh_base(vm) + [
+                "bash -s -- " + shlex.quote(vm["rdma_ip"] or "")],
+                90, input=_RDMA_PROBE)
             if probe.returncode == 0 and "NOTOOL" in probe.stdout:
                 raise Failure(f"{vm['name']}: the guest image has no "
                               "ibv_devinfo. wait-for: rdma needs rdma-core "
@@ -1195,6 +1225,16 @@ def wait_for_rdma(manifest: list[dict], deadline: float) -> None:
             if probe.returncode == 0 and "DEV=" in probe.stdout:
                 found = dict(line.split("=", 1) for line
                              in probe.stdout.splitlines() if "=" in line)
+                # Several devices and none has the guest's address yet:
+                # the first may be another NIC's. Give the address a
+                # little time before settling for it.
+                if (vm["rdma_ip"] and found.get("MATCH") == "no"
+                        and found.get("COUNT", "1") != "1"):
+                    active_since = active_since or time.monotonic()
+                    if (time.monotonic() - active_since < _RDMA_ADDRESS_GRACE
+                            and time.monotonic() < deadline):
+                        time.sleep(5)
+                        continue
                 vm["rdma_device"] = found.get("DEV") or None
                 addresses = found.get("ADDRS", "").split()
                 say(f"  {vm['name']}: {vm['rdma_device']} is PORT_ACTIVE")
@@ -1624,6 +1664,8 @@ def write_inventory(manifest: list[dict], path: Path) -> None:
             out.append(f"      rdma_ip: {vm['rdma_ip']}")
         if vm["rdma_device"]:
             out.append(f"      rdma_device: {vm['rdma_device']}")
+        if vm.get("role"):
+            out.append(f"      role: {vm['role']}")
     path.write_text("\n".join(out) + "\n")
 
 
@@ -1639,9 +1681,14 @@ def select(manifest: list[dict], spec: str) -> list[dict]:
     for token in filter(None, re.split(r"[,\s]+", spec)):
         hit = [vm for vm in manifest
                if token in (vm["name"], str(vm["index"]))]
+        # A guest's name comes first: a role is every guest that has it.
+        hit = hit or [vm for vm in manifest if token == vm.get("role")]
         if not hit:
+            roles = sorted({vm["role"] for vm in manifest if vm.get("role")})
             raise Failure(f"run-on: no guest {token!r}; there are "
-                          f"{', '.join(vm['name'] for vm in manifest)}")
+                          f"{', '.join(vm['name'] for vm in manifest)}"
+                          + (f", with the roles {', '.join(roles)}"
+                             if roles else ""))
         chosen += [vm for vm in hit if vm not in chosen]
     if not chosen:
         raise Failure("run-on names no guest")
@@ -1773,6 +1820,20 @@ def guest_env(vm: dict, manifest: list[dict]) -> dict[str, str]:
     for peer in manifest:
         env[f"QT_VM_{peer['index']}_NAME"] = peer["name"]
         env[f"QT_VM_{peer['index']}_RDMA_IP"] = peer["rdma_ip"] or ""
+    # Roles, for a fleet that has them: a client finds its server by
+    # QT_ROLE_SERVER_RDMA_IPS, whatever the guests are numbered.
+    if any(peer.get("role") for peer in manifest):
+        env["QT_VM_ROLE"] = vm.get("role") or ""
+        for peer in manifest:
+            env[f"QT_VM_{peer['index']}_ROLE"] = peer.get("role") or ""
+        for role in sorted({peer["role"] for peer in manifest
+                            if peer.get("role")}):
+            word = re.sub(r"[^A-Za-z0-9]", "_", role).upper()
+            mates = [peer for peer in manifest if peer.get("role") == role]
+            env[f"QT_ROLE_{word}_NAMES"] = " ".join(
+                peer["name"] for peer in mates)
+            env[f"QT_ROLE_{word}_RDMA_IPS"] = " ".join(
+                peer["rdma_ip"] or "" for peer in mates)
     env.update(parse_env())
     return env
 
@@ -1927,19 +1988,25 @@ def publish(state: dict, manifest: list[dict]) -> None:
 
 def summarise(state: dict, manifest: list[dict], seconds: float,
               gpu_failure: str = "") -> None:
+    roles = any(vm.get("role") for vm in manifest)
     rows = "".join(
-        f"| `{vm['name']}` | `{vm['ssh_host']}:{vm['ssh_port']}` | "
+        f"| `{vm['name']}` | "
+        + (f"{vm.get('role') or ''} | " if roles else "")
+        + f"`{vm['ssh_host']}:{vm['ssh_port']}` | "
         f"`{vm['username']}` | {vm['gpu'] or ''} | "
         f"{vm['rdma_device'] or ''} | {vm['rdma_ip'] or ''} |\n"
         for vm in manifest)
+    head = ("| Guest | Role | SSH | User | GPU | RDMA device | RDMA address |\n"
+            "|---|---|---|---|---|---|---|\n" if roles else
+            "| Guest | SSH | User | GPU | RDMA device | RDMA address |\n"
+            "|---|---|---|---|---|---|\n")
     failed = (f"**The GPU step failed** (`gpu: {state.get('gpu_mode')}`): "
               f"{gpu_failure}\n\n" if gpu_failure else "")
     _append("GITHUB_STEP_SUMMARY",
             f"### qemu-tool fleet `{state['stack_name']}`\n\n"
             f"{len(manifest)} guest(s) up in {int(seconds)}s with qemu-tool "
             f"{state['version']}.\n\n"
-            "| Guest | SSH | User | GPU | RDMA device | RDMA address |\n"
-            "|---|---|---|---|---|---|\n" + rows + "\n" + failed)
+            + head + rows + "\n" + failed)
 
 
 # ── Operations ───────────────────────────────────────────────────────────────
@@ -2226,6 +2293,25 @@ def op_exec() -> None:
     in_guests(state, state["manifest"])
 
 
+def command_env() -> dict[str, str]:
+    """The environment of `operation: command`.
+
+    quick-start starts the stack with QEMU_TOOL_SRC on the stack directory,
+    where the action placed the runner's qemu-tool. A `compose up` given
+    here gets the same, or its containers would install qemu-tool from PyPI.
+    """
+    env = dict(os.environ)
+    if "QEMU_TOOL_SRC" in env:
+        return env
+    try:
+        stack_dir = Path(load_state().get("stack_dir", ""))
+    except (Failure, OSError, ValueError):
+        return env
+    if (stack_dir / "qemu" / "pyproject.toml").is_file():
+        env["QEMU_TOOL_SRC"] = str(stack_dir)
+    return env
+
+
 def op_command(base: Path) -> None:
     arguments = shlex.split(inp("args"))
     if not arguments:
@@ -2233,7 +2319,7 @@ def op_command(base: Path) -> None:
                       "line without its first word, e.g. "
                       "`gen-compose --xml fleet.xml --output-dir out`")
     tool = op_install(base)["tool"]
-    result = run([tool, *arguments], check=False)
+    result = run([tool, *arguments], check=False, env=command_env())
     if result.returncode != 0:
         raise Failure(f"qemu-tool {arguments[0]} exited {result.returncode}")
 

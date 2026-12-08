@@ -286,7 +286,9 @@ inputs:
     description: >-
       A bash script to run in the guests, in a login shell with `set -eo
       pipefail`. It sees QT_VM_NAME, QT_VM_INDEX, QT_VM_COUNT, QT_RDMA_IP,
-      QT_RDMA_DEVICE, QT_NIC_IPS, QT_PEER_RDMA_IPS and QT_VM_<n>_RDMA_IP.
+      QT_RDMA_DEVICE, QT_NIC_IPS, QT_PEER_RDMA_IPS and QT_VM_<n>_RDMA_IP,
+      and in a fleet whose guests have roles QT_VM_ROLE and
+      QT_ROLE_<ROLE>_RDMA_IPS.
       With several guests it runs on all of them at once.
     required: false
   fetch:
@@ -297,7 +299,7 @@ inputs:
       the default directory is the fetch-dir output.
     required: false
   run-on:
-    description: 'Guests copy, run and fetch apply to: all (default), first, last, or a list of guest names or indexes.'
+    description: 'Guests copy, run and fetch apply to: all (default), first, last, or a list of guest names, indexes or roles.'
     required: false
     default: all
   working-directory:
@@ -317,7 +319,8 @@ outputs:
     description: >-
       JSON array, one object per guest: name, index, ssh_host, ssh_port,
       username, ssh_key_file, ssh_cmd, ssh_aliases, rdma_ip, rdma_ips,
-      nics, rdma_device, gpu.
+      nics, rdma_device, gpu; kernel when a kernel was asked for, and
+      role when the fleet gives its guests roles.
   vm-names:
     description: The guest names, space separated.
   vm-count:

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -487,6 +488,10 @@ class Fleet(unittest.TestCase):
             self.assertIn(">=2.1,<4", text, name)
             self.assertNotIn(">=2.1,<3", text, name)
         self.assertIn("`>=2.1,<4`", (root / "CHANGELOG.md").read_text())
+        # The README's badge is the range, as a URL carries it.
+        from urllib.parse import quote
+        badge = f"badge/qemu--tool-{quote(spec.removeprefix('qemu-tool'), safe='')}-"
+        self.assertIn(badge, (root / "README.md").read_text())
 
     def test_sizes_in_the_callers_files(self):
         sized = self.xml("sized.xml", "<vm-vcpus>8</vm-vcpus>")
@@ -614,6 +619,152 @@ def silently(function, *args, **kwargs):
 def guests(*statuses):
     return [dict(VMS[i], gpu=None, name=f"g-{i + 1}")
             for i in range(len(statuses))]
+
+
+class Roles(unittest.TestCase):
+    """qemu-tool 3.1's storage flavor: a client and a server."""
+
+    def manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(Path(__file__).parent / "storage-inventory.yml",
+                        Path(tmp) / "fleet-inventory.yml")
+            return qta.build_manifest({"stack_dir": tmp, "key_dir": tmp,
+                                       "stack_name": "s", "in_network": False})
+
+    def test_the_manifest_says_each_guests_role(self):
+        manifest = self.manifest()
+        self.assertEqual([(vm["name"], vm["role"]) for vm in manifest],
+                         [("storage-client-1", "client"),
+                          ("storage-server-1", "server")])
+        self.assertEqual(len(manifest[0]["nics"]), 3)
+
+    def test_a_fleet_without_roles_has_no_role_key(self):
+        self.assertNotIn("role", VMS[0])
+        env = qta.guest_env(VMS[0], VMS)
+        self.assertFalse([key for key in env if "ROLE" in key])
+
+    def test_run_on_takes_a_role(self):
+        manifest = self.manifest()
+        names = lambda spec: [v["name"] for v in qta.select(manifest, spec)]  # noqa: E731
+        self.assertEqual(names("server"), ["storage-server-1"])
+        self.assertEqual(names("server client"),
+                         ["storage-server-1", "storage-client-1"])
+        with self.assertRaises(qta.Failure) as caught:
+            qta.select(manifest, "gateway")
+        self.assertIn("client, server", str(caught.exception))
+
+    def test_a_guests_name_wins_over_a_role(self):
+        fleet = [dict(VMS[0], name="server"), dict(VMS[1], role="server")]
+        self.assertEqual(qta.select(fleet, "server"), fleet[:1])
+
+    def test_the_script_finds_the_other_role(self):
+        manifest = self.manifest()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            env = qta.guest_env(manifest[0], manifest)
+        self.assertEqual(env["QT_VM_ROLE"], "client")
+        self.assertEqual(env["QT_VM_2_ROLE"], "server")
+        self.assertEqual(env["QT_ROLE_SERVER_NAMES"], "storage-server-1")
+        self.assertEqual(env["QT_ROLE_SERVER_RDMA_IPS"], "192.168.100.14")
+
+    def test_the_inventory_and_the_summary_say_it(self):
+        manifest = self.manifest()
+        with tempfile.TemporaryDirectory() as tmp:
+            qta.write_inventory(manifest, Path(tmp) / "i.yml")
+            self.assertIn("      role: server", (Path(tmp) / "i.yml").read_text())
+            summary = Path(tmp) / "summary"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                qta.summarise({"stack_name": "s", "version": "3.1.0"}, manifest, 1)
+                qta.summarise({"stack_name": "g", "version": "3.1.0"},
+                              [dict(vm) for vm in VMS], 1)
+            text = summary.read_text()
+        self.assertIn("| `storage-server-1` | server | ", text)
+        self.assertEqual(text.count("| Role |"), 1)
+
+
+class RdmaDevice(unittest.TestCase):
+    """The probe, run here against a stub ibv_devinfo, ip and sysfs."""
+
+    def probe(self, want, addresses):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "bin" / "ibv_devinfo").write_text(
+                "#!/bin/sh\n"
+                "[ \"$1\" = -l ] && { echo '2 HCAs found:';"
+                " echo '\tionic_0'; echo '\tionic_1'; exit 0; }\n"
+                "echo 'state: PORT_ACTIVE (4)'\n")
+            lines = "".join(f"  {dev}) echo '2: {dev} inet {ip}/24 brd x';;\n"
+                            for dev, ip in addresses.items())
+            (root / "bin" / "ip").write_text(
+                "#!/bin/sh\n[ \"$5\" = dev ] || { echo '1: lo inet 127.0.0.1/8';"
+                " exit 0; }\ncase \"$6\" in\n" + lines + "esac\n")
+            for tool in ("ibv_devinfo", "ip"):
+                (root / "bin" / tool).chmod(0o755)
+            for dev, net in (("ionic_0", "eth1"), ("ionic_1", "eth2")):
+                (root / "sys/class/infiniband" / dev / "device/net" / net
+                 ).mkdir(parents=True)
+            env = {"PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                   "QT_SYSFS": str(root / "sys")}
+            import subprocess
+            done = subprocess.run(["bash", "-s", "--", want],
+                                  input=qta._RDMA_PROBE, text=True,
+                                  capture_output=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return dict(line.split("=", 1) for line in done.stdout.splitlines()
+                        if "=" in line)
+
+    ADDRESSES = {"eth1": "10.0.0.5", "eth2": "192.168.100.11"}
+
+    def test_it_is_the_device_that_carries_the_guests_address(self):
+        found = self.probe("192.168.100.11", self.ADDRESSES)
+        self.assertEqual((found["DEV"], found["MATCH"], found["COUNT"]),
+                         ("ionic_1", "yes", "2"))
+
+    def test_an_address_no_device_has_gives_the_first_and_says_so(self):
+        found = self.probe("192.168.100.99", self.ADDRESSES)
+        self.assertEqual((found["DEV"], found["MATCH"]), ("ionic_0", "no"))
+
+    def test_with_no_address_it_is_the_first(self):
+        self.assertEqual(self.probe("", self.ADDRESSES)["DEV"], "ionic_0")
+
+    def test_an_unmatched_guest_is_given_time_then_the_first_device(self):
+        vm = dict(VMS[0], rdma_ip="192.168.100.11", rdma_device=None)
+        answers = [mock.Mock(returncode=0, stdout="DEV=ionic_0\nMATCH=no\nCOUNT=2\n"),
+                   mock.Mock(returncode=0, stdout="DEV=ionic_1\nMATCH=yes\nCOUNT=2\n")]
+        with mock.patch.object(qta, "bounded", side_effect=answers) as ran, \
+                mock.patch.object(qta.time, "sleep"):
+            qta.wait_for_rdma([vm], qta.time.monotonic() + 600)
+        self.assertEqual(vm["rdma_device"], "ionic_1")
+        self.assertEqual(ran.call_count, 2)
+        self.assertIn("192.168.100.11", ran.call_args[0][0][-1])
+        vm["rdma_device"] = None
+        stuck = mock.Mock(returncode=0, stdout="DEV=ionic_0\nMATCH=no\nCOUNT=2\n")
+        with mock.patch.object(qta, "bounded", return_value=stuck), \
+                mock.patch.object(qta.time, "sleep"), \
+                mock.patch.object(qta, "_RDMA_ADDRESS_GRACE", 0):
+            qta.wait_for_rdma([vm], qta.time.monotonic() + 600)
+        self.assertEqual(vm["rdma_device"], "ionic_0")
+
+
+class CommandEnv(unittest.TestCase):
+    def test_compose_through_command_gets_the_stacks_qemu_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = Path(tmp) / "stacks" / "ci"
+            (stack / "qemu").mkdir(parents=True)
+            state = Path(tmp) / "state.json"
+            state.write_text(json.dumps({"stack_dir": str(stack),
+                                         "stack_name": "ci"}))
+            ambient = {"QEMU_TOOL_ACTION_STATE": str(state)}
+            with mock.patch.dict(os.environ, ambient, clear=True):
+                # container-qemu-tool: pypi leaves no tree, and no variable.
+                self.assertNotIn("QEMU_TOOL_SRC", qta.command_env())
+                (stack / "qemu" / "pyproject.toml").write_text("")
+                self.assertEqual(qta.command_env()["QEMU_TOOL_SRC"], str(stack))
+            with mock.patch.dict(os.environ, dict(ambient, QEMU_TOOL_SRC="/mine"),
+                                 clear=True):
+                self.assertEqual(qta.command_env()["QEMU_TOOL_SRC"], "/mine")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertNotIn("QEMU_TOOL_SRC", qta.command_env())
 
 
 class GpuModes(unittest.TestCase):

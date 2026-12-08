@@ -4,3 +4,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Not the day a release appears: a bad one is usually pulled within days.
+    cooldown:
+      default-days: 7

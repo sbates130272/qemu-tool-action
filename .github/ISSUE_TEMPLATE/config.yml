@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/sbates130272/qemu-tool-action/security/advisories/new
+    about: Report it privately, not in an issue.
+  - name: qemu-tool, the guest image or the stack's containers
+    url: https://github.com/sbates130272/qemu-minimal/issues
+    about: A problem that is not in the action itself belongs to qemu-minimal.
