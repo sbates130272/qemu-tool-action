@@ -31,6 +31,8 @@ did, with a warning.
 - The example fleets are written for qemu-tool 4 and read on nothing
   older: the peer-mmio QEMU and its device servers, `<vm-peer-mmio>`, and
   the guest image `qemu-tool-qcow-images:rocm-golden-20261215.g22926c9`.
+  They pull all four from `ghcr.io`, where they are copied by digest,
+  and not from Docker Hub.
 
 ### Deprecated
 
