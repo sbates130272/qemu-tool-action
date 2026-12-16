@@ -3,7 +3,7 @@
 [![CI](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sbates130272/qemu-tool-action/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sbates130272/qemu-tool-action?sort=semver)](https://github.com/sbates130272/qemu-tool-action/releases/latest)
 [![Marketplace](https://img.shields.io/badge/marketplace-qemu--tool-blue?logo=github)](https://github.com/marketplace/actions/qemu-tool)
-[![qemu-tool](https://img.shields.io/badge/qemu--tool-%3E%3D2.1%2C%3C4-blue)](https://github.com/sbates130272/qemu-tool-action#which-qemu-tool)
+[![qemu-tool](https://img.shields.io/badge/qemu--tool-%3E%3D4.0%2C%3C5-blue)](https://github.com/sbates130272/qemu-tool-action#which-qemu-tool)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sbates130272/qemu-tool-action/badge)](https://scorecard.dev/viewer/?uri=github.com/sbates130272/qemu-tool-action)
 [![License: MIT](https://img.shields.io/github/license/sbates130272/qemu-tool-action)](https://github.com/sbates130272/qemu-tool-action/blob/main/LICENSE)
 
@@ -124,7 +124,7 @@ the elements it sets and leaves the rest.
 ### The shipped fleets
 
 `flavor` takes the name of any fleet the installed qemu-tool ships;
-`qemu-tool quick-start --help` lists them. qemu-tool 3.1.0 has:
+`qemu-tool quick-start --help` lists them. qemu-tool 4.0.0 has:
 
 | `flavor` | Guests | Each guest has |
 | --- | --- | --- |
@@ -214,43 +214,45 @@ other two; `qemu-tool-source` overrides `qemu-tool-version`.
 
 | Input | Installs |
 | --- | --- |
-| `qemu-tool-version` | A release from PyPI: `2.1.0`, a pip specifier such as `~=2.1`, or `latest`. |
-| `qemu-tool-ref` | qemu-minimal at a tag, a branch or a full commit SHA: `v2.1.0`, `main`, `fddac6f2c69e...`. |
+| `qemu-tool-version` | A release from PyPI: `4.0.0`, a pip specifier such as `~=4.0`, or `latest`. |
+| `qemu-tool-ref` | qemu-minimal at a tag, a branch or a full commit SHA: `v4.0.0`, `main`, `ecc068379e17...`. |
 | `qemu-tool-source` | The `qemu/` directory of a checkout already on the runner. |
 
-With none, it is the newest 2.x or 3.x release (`>=2.1,<4`).
+With none, it is the newest 4.x release (`>=4.0,<5`). A 2.x or 3.x
+release still installs and boots when you name it, with a warning: driving
+one is deprecated and ends with this action's next major version.
 
 ```yaml
 - uses: sbates130272/qemu-tool-action@v2
   with:
-    qemu-tool-version: 2.1.0      # a release, exactly
+    qemu-tool-version: 4.0.0      # a release, exactly
 ```
 
 ```yaml
 - uses: sbates130272/qemu-tool-action@v2
   with:
-    qemu-tool-ref: v2.1.0         # the same release, from its tag
+    qemu-tool-ref: v4.0.0         # the same release, from its tag
 ```
 
 ```yaml
 - uses: sbates130272/qemu-tool-action@v2
   with:
-    qemu-tool-ref: fddac6f2c69e0782228ead604f03d244ec065443   # a commit
+    qemu-tool-ref: ecc068379e17b666c71d675f243d72066f8d61b5   # a commit
     xml: ci/fleet.xml              # pinned to exactly that commit
 ```
 
 Which to use:
 
-- **A release, pinned** (`qemu-tool-version: 2.1.0`), for a job that should
+- **A release, pinned** (`qemu-tool-version: 4.0.0`), for a job that should
   not change until you change it. The fleet a release ships pins its
   container images and guest image too, so this pins the whole stack.
 - **The default range**, to follow releases without touching your
   workflow. A new release can change the default fleet's images, and the
-  range crosses a major version: a job on the default now gets qemu-tool
-  3.x, where it got 2.1.0 before this action's 2.2.0, and a fleet XML of
-  yours that sets an element 3.x removed stops being read. See
-  [From qemu-tool 2.x to 3.x](#from-qemu-tool-2x-to-3x); `~=2.1` stays
-  on 2.x.
+  default has moved a major version twice: a job on it now gets qemu-tool
+  4.x, where it got 3.x before this action's 2.5.0 and 2.1.0 before its
+  2.2.0. See [From qemu-tool 3.x to 4.x](#from-qemu-tool-3x-to-4x) and
+  [From qemu-tool 2.x to 3.x](#from-qemu-tool-2x-to-3x); `~=3.1` stays on
+  3.x and `~=2.1` on 2.x, for as long as this action drives them.
 - **A ref**, for a fleet XML element or a flavor that is not in a release
   yet, or to pin to a commit. A branch name moves; a tag or a SHA does not.
   `qemu-tool-repository` names a fork. qemu-tool reports the version of the
@@ -258,13 +260,20 @@ Which to use:
   identifies a ref install.
 
 **The stack's containers run the same qemu-tool as the runner.** Each QEMU
-container runs `qemu-tool run-vm`, and left alone it installs the latest
-release from PyPI when it starts, whatever the runner has: a compose file
-rendered by one version and run by another. The action places the runner's
-own installed qemu-tool where the containers look for a source tree, so
-they build that. `container-qemu-tool: pypi` restores qemu-tool's own
-behaviour. The containers still need network access to PyPI at start, for
-`setuptools` and qemu-tool's one dependency.
+container runs `qemu-tool run-vm`. From qemu-tool 4.0.0 it runs the
+runner's own `qemu_tool` package, which `quick-start` copies into the stack
+directory and the containers mount: nothing is installed in a container,
+and none needs a package index to start. `operation: command` gives a
+`compose` line the same copy.
+
+Before 4.0.0, and deprecated with it: a container left alone installs the
+latest release from PyPI when it starts, whatever the runner has, which is
+a compose file rendered by one version and run by another. For such a
+release the action places the runner's own installed qemu-tool where the
+containers look for a source tree (`QEMU_TOOL_SRC`), so they build that;
+they still need network access to PyPI at start, for `setuptools` and
+qemu-tool's one dependency. `container-qemu-tool: pypi` restores qemu-tool's
+own behaviour there, and does nothing on 4.0.0 and later.
 
 ## The default fleet's guests
 
@@ -341,6 +350,17 @@ or, for a kernel the job itself built:
     kernel-release: 7.2.6-mine
 ```
 
+or, from qemu-tool 4.0.0, an OCI artifact of those packages, pulled with
+`oras`. The digest is required, and is what pins it; the tag is for the
+reader:
+
+```yaml
+- uses: sbates130272/qemu-tool-action@v2
+  with:
+    kernel-ref: registry.example.com/kernels/linux:7.2.6-mine@sha256:DIGEST_OF_THE_ARTIFACT
+    kernel-release: 7.2.6-mine
+```
+
 What happens, and what it needs:
 
 - **The kernel is installed into a copy of the guest image, once.**
@@ -363,7 +383,8 @@ What happens, and what it needs:
   built from, 7.2 today: the same major and minor, any patches or local
   version. Another version is refused before the kernel is downloaded.
 - **qemu-tool** has to be 3.1.0 or later, the first release that knows
-  `<bake-kernel-url>`; an older one is refused. The default gives it.
+  `<bake-kernel-url>`, and 4.0.0 or later for `kernel-ref`; an older one
+  is refused. The default gives it.
   The playbook comes from a qemu-minimal checkout: the one
   `qemu-tool-ref` fetched, the tree `qemu-tool-source` is in, or the tag
   of the installed release, fetched for this.
@@ -667,7 +688,7 @@ guests write to those files; copy them first to keep them as baked.
 - uses: sbates130272/qemu-tool-action@v2
   with:
     operation: install
-    qemu-tool-version: 2.1.0
+    qemu-tool-version: 4.0.0
 
 - run: |
     qemu-tool check
@@ -692,11 +713,11 @@ All are optional.
 | --- | --- | --- |
 | `operation` | `up` | See the table above. |
 | **Which qemu-tool** | | One of the first three. |
-| `qemu-tool-version` | `>=2.1,<4` | A release from PyPI: a version, a pip specifier, or `latest`. |
+| `qemu-tool-version` | `>=4.0,<5` | A release from PyPI: a version, a pip specifier, or `latest`. A 2.x or 3.x release is deprecated. |
 | `qemu-tool-ref` | | A tag, a branch or a full commit SHA of qemu-minimal. |
 | `qemu-tool-source` | | Path to the `qemu/` directory of a checkout on the runner. Installed from a copy; the checkout is not written to. |
 | `qemu-tool-repository` | `sbates130272/qemu-minimal` | Where `qemu-tool-ref` is fetched from: `owner/name` or a URL. |
-| `container-qemu-tool` | `runner` | `runner`: the stack's containers run the runner's qemu-tool. `pypi`: they install the latest release. |
+| `container-qemu-tool` | `runner` | Deprecated; for qemu-tool before 4.0.0 only, and without effect from there on. `runner`: the stack's containers run the runner's qemu-tool. `pypi`: they install the latest release. |
 | `install` | `true` | `false` uses the `qemu-tool` already on PATH. |
 | `setup-host` | `true` | Open `/dev/kvm` to this user; install missing `oras`, `qemu-utils`, `zstd`, `ansible-core`, `git`, `openssh-client`. |
 | `oras-version` | `1.3.4` | Installed when the runner's is absent or older than 1.3.4. |
@@ -822,16 +843,19 @@ self-hosted runner `images-dir` persists and the backing image is reused.
 
 ## Compatibility
 
-- **This action and qemu-tool.** `@v2` drives qemu-tool 2.x and 3.x. Its
-  CI boots a guest on 2.1.0 and on 3.0.0, two guests with RDMA
-  between them, the `storage` flavor, and a guest from a container job,
-  on every pull request; on push to `main` and on a
-  schedule it also renders every fleet of qemu-minimal's `main`. A
-  new 3.x release needs nothing from you.
+- **This action and qemu-tool.** `@v2` drives qemu-tool 4.x. Its CI boots
+  a guest on the newest 4.x and on 4.0.0, two guests with RDMA between
+  them, the `storage` flavor, and a guest from a container job, on every
+  pull request; on push to `main` and on a schedule it also renders every
+  fleet of qemu-minimal's `main`. A new 4.x release needs nothing from
+  you. qemu-tool 2.x and 3.x are deprecated: one that you name still
+  boots, with a warning, and CI keeps one boot on 3.1.0 until this
+  action's next major version, which drives neither.
 - **Your fleet XML and qemu-tool.** Forward only within a major version:
   a file written for one release reads on later ones, and a file using a
   newer element is refused by an older release. qemu-tool 3 removed
-  elements; see below. If your XML needs another qemu-tool than the
+  elements and qemu-tool 4 removed none; see below. If your XML needs
+  another qemu-tool than the
   default gives, say so with `qemu-tool-version` or `qemu-tool-ref`.
 - **Reproducibility.** Pin `qemu-tool-version` or give `qemu-tool-ref` a
   tag or SHA. The shipped fleets pin their images, so that fixes the stack;
@@ -842,11 +866,36 @@ self-hosted runner `images-dir` persists and the backing image is reused.
   a 1.x release; see
   [Migrating from v1](https://github.com/sbates130272/qemu-tool-action/blob/main/docs/migrating-from-v1.md).
 
+### From qemu-tool 3.x to 4.x
+
+The default `qemu-tool-version` is 4.x from this action's 2.5.0, so a job
+that does not pin gets the newest 4.x release. The inputs and outputs of
+this action are the same, and so are the flavors. qemu-tool 4.0.0 removed
+no fleet XML element, so a file that read on 3.x still reads. What
+changes:
+
+| What | On 4.x |
+| --- | --- |
+| The stack's containers | Mount the runner's `qemu_tool` package and install nothing; see [Which qemu-tool](#which-qemu-tool). `container-qemu-tool` has no effect. |
+| The shipped fleets' images | The peer-mmio QEMU and its device servers, with `<vm-peer-mmio>true</vm-peer-mmio>`, which is what lets a guest's NIC reach its GPU's memory. A fleet XML of yours keeps the images it names; to move it, copy the three `-ref` lines and that element from [`examples/fleet-minimal.xml`](https://github.com/sbates130272/qemu-tool-action/blob/main/examples/fleet-minimal.xml). The example names them, and the guest image, on `ghcr.io`, where the same images are copied by digest and Docker Hub's limit on anonymous pulls does not apply; the fleets qemu-tool 4.0.0 ships name them on `docker.io`. |
+| The guest image | `docker.io/sbates130272/qemu-tool-qcow-images`, on tags that start with the image's name: `rocm-golden-<date>.g<sha>` boots the mainline 7.2.6 kernel, and `rocm-golden-dma-buf-<date>.g<sha>` the one with the io_uring dma-buf series. The `qemu-tool-rocm-golden` repository 3.x fleets pull from stays as it is. |
+| `<qemu-tool-src>` | Empty by default. Set, it names a checkout whose package the containers mount in place of the running one. |
+| New | `kernel-ref` (`<bake-kernel-ref>`) and `<vm-peer-mmio>`, which 3.x refuses as unknown. |
+
+A stack rendered by 4.x cannot be driven by 3.x, nor the reverse, so move
+a job in one step: `up`, `command` and `down` on one qemu-tool. To stay on
+3.x for now:
+
+```yaml
+- uses: sbates130272/qemu-tool-action@v2
+  with:
+    qemu-tool-version: '~=3.1'    # the newest 3.x, never 4.x; deprecated
+```
+
 ### From qemu-tool 2.x to 3.x
 
-The default `qemu-tool-version` accepts 3.x, so a job that does not pin
-gets the newest 3.x release. The inputs and outputs of this action
-are the same on both, and every flavor 2.1 ships is in 3.x. What changes
+For a job still pinned to 2.x. The inputs and outputs of this action are
+the same on both, and every flavor 2.1 ships is in 3.x. What changes
 is your own fleet XML: qemu-tool 3 removed ten elements, and a file that
 sets one, an `xml-overlay` or a `fleet` line included, is refused by
 name before anything is pulled (`<prom-port> was removed from the fleet
@@ -867,14 +916,13 @@ it was in 2.1.0, or from one of the fleets qemu-tool 2.x shipped
 (`rocm-golden.xml`, `helios-tray.xml`, `mi355x-server.xml`), sets
 `<vm-backing-shared>` and is refused until that line is deleted.
 
-A file without them reads on 2.1 and on 3.x alike, as
-[`examples/fleet-minimal.xml`](https://github.com/sbates130272/qemu-tool-action/blob/main/examples/fleet-minimal.xml)
-does. To stay on 2.x until your files are changed:
+A file without them reads on 2.1, on 3.x and on 4.x alike. To stay on 2.x
+until your files are changed:
 
 ```yaml
 - uses: sbates130272/qemu-tool-action@v2
   with:
-    qemu-tool-version: '~=2.1'    # the newest 2.x, never 3.x
+    qemu-tool-version: '~=2.1'    # the newest 2.x, never 3.x; deprecated
 ```
 
 ## Limits
@@ -955,7 +1003,8 @@ before asking why a boot failed.
 | `no fleet from an earlier operation: up step was found` | `exec` or `down` ran in a different job from `up`, or `up` failed before it recorded anything. Fleets do not cross jobs. |
 | `/var/lib/qemu-tool is not bind-mounted into this job container` | Add the mount shown under Container jobs. |
 | `could not join the stack network` | The job container cannot reach the Docker daemon, or its hostname is not its container id. Mount `/var/run/docker.sock`. |
-| `qemu-tool X is a 1.x release` | This major version drives `qemu-tool` 2.x and 3.x. Leave `qemu-tool-version` at its default, or use `@v1` for 1.x. |
+| `qemu-tool X is older than 4.0.0` (a warning) | Driving qemu-tool 2.x or 3.x is deprecated. Drop the `qemu-tool-version` or `qemu-tool-ref` that names it; see From qemu-tool 3.x to 4.x. |
+| `qemu-tool X is a 1.x release` | This major version drives `qemu-tool` 4.x, and 2.x and 3.x while they are deprecated. Leave `qemu-tool-version` at its default, or use `@v1` for 1.x. |
 | `<...> was removed from the fleet format` | qemu-tool 3 no longer has that element. Delete it from your fleet XML or `fleet` lines, or stay on 2.x with `qemu-tool-version: '~=2.1'`; see From qemu-tool 2.x to 3.x. |
 
 ## Security

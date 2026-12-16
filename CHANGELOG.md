@@ -7,6 +7,52 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+qemu-tool 4. The default moves to it, and qemu-tool 2.x and 3.x are
+deprecated. A workflow that names no qemu-tool gets 4.x; see "From
+qemu-tool 3.x to 4.x" in the README. One that pins 2.x or 3.x works as it
+did, with a warning.
+
+### Added
+
+- `kernel-ref`: an OCI artifact of kernel packages, by digest, as the kernel
+  to boot (`<bake-kernel-ref>`). Needs `kernel-release` and qemu-tool 4.0.0;
+  an older qemu-tool is refused before anything is pulled.
+- On qemu-tool 4, `operation: command` gives a `compose` line the copy of
+  qemu-tool in the stack directory (`QEMU_TOOL_PKG`), which is the one the
+  docker daemon can see from a container job.
+
+### Changed
+
+- The default qemu-tool range is `>=4.0,<5`, where it was `>=2.1,<4`. A
+  stack rendered by one major version cannot be driven by another.
+- On qemu-tool 4 the action no longer places a copy of qemu-tool for the
+  stack's containers: they mount the runner's package, which `quick-start`
+  copies into the stack directory, and install nothing.
+- The example fleets are written for qemu-tool 4 and read on nothing
+  older: the peer-mmio QEMU and its device servers, `<vm-peer-mmio>`, and
+  the guest image `qemu-tool-qcow-images:rocm-golden-20261215.g22926c9`.
+  They pull all four from `ghcr.io`, where they are copied by digest,
+  and not from Docker Hub.
+
+### Deprecated
+
+- Driving qemu-tool 2.x and 3.x, whose containers install qemu-tool when
+  they start, from a tree the action places for them (`QEMU_TOOL_SRC`).
+  `up` warns on such a release. Support ends with the next major version
+  of this action.
+- `container-qemu-tool`. It has no effect on qemu-tool 4, and `pypi` there
+  is a warning.
+
+### Fixed
+
+- `run-as` in a job container on Ubuntu 26.04 failed with `uid N cannot
+  open /dev/kvm`. The account could open it. The action asked `test -r`
+  and `test -w`, and that image's `test`, from uutils coreutils, does not
+  count the supplementary group the account has `/dev/kvm` by. The action
+  now opens the device to find out.
+- A download of `oras` that stalls is tried again, three times in all,
+  where one stalled read failed the step with `cannot download oras`.
+
 ## [2.4.0] - 2026-12-08
 
 qemu-tool's own tests of the fleet as an operation, a `command` that knows

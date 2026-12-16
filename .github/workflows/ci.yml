@@ -46,9 +46,22 @@ jobs:
           shellcheck tests/*.sh scripts/*.sh
 
       # Checks every `with:` key of the `uses: ./` steps below against
-      # action.yml, as well as the workflows themselves.
+      # action.yml, as well as the workflows themselves. The release binary,
+      # by its checksum, and not the image: that one is on Docker Hub only,
+      # which has refused the runners' anonymous pulls.
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  # pre-commit: ignore
+        run: |
+          set -eu
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
+          "$RUNNER_TEMP/actionlint/actionlint" -color
 
       # The workflows and action.yml, read for what a workflow can leak or
       # be made to run. --offline: nothing is looked up, so no token.
@@ -58,9 +71,16 @@ jobs:
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
 
-      # Twice: the default range now reaches qemu-tool 3, and 2.1 is the
-      # oldest release the action says it drives.
+      # Three times: on the default, the newest 4.x; on 4.0.0, the oldest
+      # release the default range allows; and on 2.1.0, the oldest the
+      # action still drives, by the deprecated way (its containers build a
+      # tree the action places, where 4.x mounts the package).
       - name: Entry point, without a runner, on the default qemu-tool
+        run: tests/smoke.sh
+
+      - name: The same, on qemu-tool 4.0.0
+        env:
+          QEMU_TOOL_VERSION: 4.0.0
         run: tests/smoke.sh
 
       - name: The same, on qemu-tool 2.1.0
@@ -119,12 +139,15 @@ jobs:
         run: '[ "$OUTCOME" = failure ]'
 
   # No guest: this is the root, no-sudo, no-docker path of install and of
-  # host setup, in an image the action knows nothing about.
+  # host setup, in an image the action knows nothing about. The official
+  # Python image, from its copy on ECR Public: the same image by digest as
+  # Docker Hub's, which has refused the runners' anonymous pulls, and ghcr.io
+  # has none.
   container:
     name: install and command, in a container job
     runs-on: ubuntu-latest
     container:
-      image: python:3.12-slim
+      image: public.ecr.aws/docker/library/python:3.12-slim
       options: >-
         -v /var/lib/qemu-tool:/var/lib/qemu-tool
     steps:
@@ -179,6 +202,8 @@ jobs:
             version: 3.0.0
           - ref: v3.1.0
             version: 3.1.0
+          - ref: v4.0.0
+            version: 4.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -263,6 +288,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # The fleet qemu-tool ships names its images on Docker Hub, which has
+      # refused the runners' anonymous pulls (401 and 429 from its token
+      # service). The same images, by digest, are on ghcr.io. The overlay
+      # written here names them there: read from the fleet of the qemu-tool
+      # just installed, so that a release with newer images is followed.
+      # Every job below that boots a shipped fleet does the same.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       # One guest: four vCPUs is the RDMA driver's floor and a hosted runner
       # has four cores. Cut down by an overlay file, which is how a caller
       # with a fleet change of their own would do it.
@@ -270,7 +309,9 @@ jobs:
         id: fleet
         uses: ./
         with:
-          xml-overlay: examples/overlay-one-guest.xml
+          xml-overlay: |
+            examples/overlay-one-guest.xml
+            ghcr-overlay.xml
           wait-for: rdma
           # The opt-in inputs, on one guest. boot-own below leaves them all
           # at their defaults.
@@ -327,18 +368,15 @@ jobs:
           operation: command
           args: compose ps --services
 
-      # The qemu-tool inside the stack's containers is the runner's, built
-      # from the tree the action placed, not a release pulled from PyPI.
+      # The qemu-tool inside the stack's containers is the runner's: its
+      # package, mounted, with nothing installed there.
       - name: The containers run the runner's qemu-tool
         run: |
           set -eu
-          inside=$(docker exec ci-qemu-1-1 /tmp/qemu-tool-venv/bin/qemu-tool --version)
-          echo "runner: $(qemu-tool --version); container: $inside"
-          [ "$inside" = "$(qemu-tool --version)" ]
-          docker exec ci-qemu-1-1 test -d /qemu-tool-src/qemu/qemu_tool
           # This job names no qemu-tool, so it boots what a caller who names
-          # none gets: the newest release the default range allows, 3.x.
-          qemu-tool --version | grep -E '^qemu-tool 3\.'
+          # none gets: the newest release the default range allows, 4.x.
+          qemu-tool --version | grep -E '^qemu-tool 4\.'
+          tests/container-tool.sh ci-qemu-1-1 mounted
 
       - name: exec
         uses: ./
@@ -407,7 +445,7 @@ jobs:
 
   # A fleet XML of the caller's own, with qemu-tool pinned to a tag of
   # qemu-minimal: the two things a downstream project is most likely to set.
-  # On each major version, with the one example file: it has to read on both.
+  # The example file is written for qemu-tool 4 and reads on nothing older.
   boot-own:
     name: Boot a fleet of your own, from tag ${{ matrix.ref }}
     runs-on: ubuntu-latest
@@ -415,7 +453,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [v2.1.0, v3.0.0]
+        ref: [v4.0.0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -452,8 +490,7 @@ jobs:
           import json, sys
           m = json.load(sys.stdin)
           assert len(m) == 1 and m[0]["gpu"] == "loaded" and len(m[0]["nics"]) == 1, m'
-          inside=$(docker exec own-qemu-1-1 /tmp/qemu-tool-venv/bin/qemu-tool --version)
-          [ "$inside" = "$(qemu-tool --version)" ]
+          tests/container-tool.sh own-qemu-1-1 mounted
 
       - name: down
         id: down
@@ -467,6 +504,54 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleet-logs-own-${{ matrix.ref }}
+          path: ${{ steps.down.outputs.logs-dir }}
+          if-no-files-found: ignore
+
+  # The last release before qemu-tool 4, for as long as the action still
+  # drives one. Its containers install qemu-tool when they start, from the
+  # tree the action places for them (QEMU_TOOL_SRC). That way is deprecated,
+  # and this is the one boot of it; the job goes when the way does.
+  boot-pre4:
+    name: Boot one guest on qemu-tool 3.1.0, deprecated
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: up
+        id: fleet
+        uses: ./
+        with:
+          qemu-tool-version: 3.1.0
+          stack-name: pre4
+          xml-overlay: examples/overlay-one-guest.xml
+          wait-for: rdma
+          gpu: required
+          stack-timeout: 1500
+          run: |
+            ibv_devinfo -d "$QT_RDMA_DEVICE" | grep PORT_ACTIVE
+            test -e /dev/kfd
+
+      - name: The containers built the runner's qemu-tool
+        run: |
+          set -eu
+          qemu-tool --version | grep -Fx 'qemu-tool 3.1.0'
+          tests/container-tool.sh pre4-qemu-1-1 built
+
+      - name: down
+        id: down
+        if: always() && steps.fleet.outputs.stack-dir != ''
+        uses: ./
+        with:
+          operation: down
+
+      - name: Upload logs
+        if: always() && steps.down.outputs.logs-dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fleet-logs-pre4
           path: ${{ steps.down.outputs.logs-dir }}
           if-no-files-found: ignore
 
@@ -484,12 +569,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       # -F: perftest's CPU-frequency calibration is noisy on a busy host,
       # and without it a run that moved every byte can still exit 1.
       - name: up, and RDMA from the second guest to the first
         id: fleet
         uses: ./
         with:
+          xml-overlay: ghcr-overlay.xml
           vm-count: 2
           wait-for: rdma
           gpu: required
@@ -636,11 +731,21 @@ jobs:
             /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py storage ghcr-overlay.xml
+
       - name: up
         id: fleet
         uses: ./
         with:
           flavor: storage
+          xml-overlay: ghcr-overlay.xml
           wait-for: rdma
           diagnostics: true
           stack-timeout: 1800
@@ -718,13 +823,15 @@ jobs:
   # A container job, booting: the image and the four options the README
   # gives, and `run-as`, so that qemu-tool is not root and the stack's
   # containers are not either. The job container joins the stack's network
-  # and reaches the guest there.
+  # and reaches the guest there. The docker daemon cannot see the job
+  # container's files, so this is also where the qemu-tool the stack's
+  # containers mount has to be the copy in the stack directory.
   boot-container:
     name: Boot one guest from a container job, not as root
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
-      image: docker.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-sbates-fork:20261112.gdca6903-qemu.4cb9698-vfu.3719c3a
+      image: ghcr.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
       options: >-
         --device /dev/kvm
         --pid=host
@@ -735,12 +842,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       - name: up
         id: fleet
         uses: ./
         with:
           stack-name: boxed
-          xml-overlay: examples/overlay-one-guest.xml
+          xml-overlay: |
+            examples/overlay-one-guest.xml
+            ghcr-overlay.xml
           run-as: 1000
           wait-for: rdma
           gpu: required
@@ -759,6 +877,7 @@ jobs:
             *) echo "::error::not uid 1000: $user"; exit 1 ;;
           esac
           ssh -F "$QEMU_TOOL_SSH_CONFIG" vm1 uname -r
+          tests/container-tool.sh boxed-qemu-1-1 mounted
 
       - name: command runs as that account too
         uses: ./
@@ -854,15 +973,33 @@ jobs:
           if-no-files-found: ignore
 
   # A kernel of the caller's: the one job that runs the kernel inputs for
-  # real. The published guest image boots 7.2.6-dmabuf; this is another
-  # build of the same kernel version, so the step passes only if the
-  # kernel was installed and the image's drivers were built for it. The
-  # install is a boot of the guest image on the runner and an uncached
-  # build of amdgpu, which is most of the job's time.
+  # real. The published guest image boots the mainline 7.2.6; this is a
+  # build of the same kernel version under a release of its own, so the
+  # step passes only if the kernel was installed and the image's drivers
+  # were built for it. The install is a boot of the guest image on the
+  # runner and an uncached build of amdgpu, which is most of the job's time.
+  # Once for each way of naming a kernel that is not a directory on the
+  # runner: a tar file by URL with its checksum, and an OCI artifact by
+  # digest (qemu-tool 4.0.0), which are kernel-tools' two ways of
+  # publishing one.
   boot-kernel:
-    name: Boot one guest on a kernel of the caller's
+    name: Boot one guest on a kernel of the caller's, by ${{ matrix.by }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - by: kernel-url
+            release: 7.2.6-dmabuf2
+            url: https://github.com/sbates130272/kernel-tools/releases/download/linux-7.2.6-dmabuf2-b1/linux-7.2.6-dmabuf2-b1.tar
+            sha256: b1c8ea13234f7d36b05a0b0db18bbaa1488b03dbc3ce2e7f31d3cadd4cdf4a69  # pre-commit: ignore
+            ref: ''
+          - by: kernel-ref
+            release: 7.2.6-dmabuf5
+            url: ''
+            sha256: ''
+            ref: ghcr.io/sbates130272/batesste-ci-images-linux-golden-kernel:7.2.6-dmabuf5-b1@sha256:24bac936562c72081ecfbc865225012715ff351acb21de3d53bad3aa8b843e1e  # pre-commit: ignore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -876,22 +1013,34 @@ jobs:
             /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       - name: up
         id: fleet
         uses: ./
         with:
           stack-name: kernel
-          xml-overlay: examples/overlay-one-guest.xml
-          kernel-url: https://github.com/sbates130272/kernel-tools/releases/download/linux-7.2.6-dmabuf2-b1/linux-7.2.6-dmabuf2-b1.tar
-          kernel-sha256: b1c8ea13234f7d36b05a0b0db18bbaa1488b03dbc3ce2e7f31d3cadd4cdf4a69  # pre-commit: ignore
-          kernel-release: 7.2.6-dmabuf2
+          xml-overlay: |
+            examples/overlay-one-guest.xml
+            ghcr-overlay.xml
+          kernel-url: ${{ matrix.url }}
+          kernel-sha256: ${{ matrix.sha256 }}
+          kernel-ref: ${{ matrix.ref }}
+          kernel-release: ${{ matrix.release }}
           wait-for: rdma
           gpu: required
           diagnostics: true
           stack-timeout: 5400
           run: |
             set -x
-            [ "$(uname -r)" = 7.2.6-dmabuf2 ]
+            [ "$(uname -r)" = ${{ matrix.release }} ]
             # One kernel, and it is the one that was handed in.
             [ "$(ls /lib/modules | wc -l)" = 1 ]
             # The image's drivers, built for it.
@@ -906,14 +1055,15 @@ jobs:
       - name: The manifest says which kernel the guest runs
         env:
           MANIFEST: ${{ steps.fleet.outputs.vm-manifest }}
+          RELEASE: ${{ matrix.release }}
         run: |
           set -eu
           echo "$MANIFEST" | python3 -c '
-          import json, sys
+          import json, os, sys
           m = json.load(sys.stdin)
-          assert len(m) == 1 and m[0]["kernel"] == "7.2.6-dmabuf2", m
+          assert len(m) == 1 and m[0]["kernel"] == os.environ["RELEASE"], m
           assert m[0]["gpu"] == "loaded", m'
-          qemu-tool --version | grep -E '^qemu-tool 3\.'
+          qemu-tool --version | grep -E '^qemu-tool 4\.'
 
       - name: down
         id: down
@@ -927,7 +1077,7 @@ jobs:
         if: always() && steps.down.outputs.logs-dir != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fleet-logs-kernel
+          name: fleet-logs-${{ matrix.by }}
           path: ${{ steps.down.outputs.logs-dir }}
           if-no-files-found: ignore
 
@@ -959,6 +1109,7 @@ jobs:
       - upstream-main
       - boot
       - boot-own
+      - boot-pre4
       - boot-two
       - boot-storage
       - boot-container
