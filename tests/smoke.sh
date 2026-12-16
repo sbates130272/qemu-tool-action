@@ -60,6 +60,8 @@ if sys.argv[2] == "mounts":
 elif sys.argv[2] == "env":
     print(" ".join(f"{k}={v}" for k, v in
                    qta.stack_tool_env(Path(sys.argv[3])).items()))
+elif sys.argv[2] == "fleet":
+    print(qta.shipped_fleets(sys.argv[3])[sys.argv[4]])
 else:
     print("placed", qta.container_source(sys.argv[3], Path(sys.argv[4]))[0])
 EOF
@@ -96,6 +98,22 @@ if [ "$mounts" = yes ]; then
      python3 -m qemu_tool run-vm --vm-name smoke --dry-run --no-kvm) > /dev/null \
     || fail "the mounted package cannot run-vm"
   echo "containers would mount: $version"
+
+  # The overlay CI layers on a shipped fleet to pull its images from
+  # ghcr.io: qemu-tool reads the two together, and nothing of ours in the
+  # rendered stack is left on Docker Hub.
+  for flavor in default storage; do
+    "$here/tests/ghcr-overlay.py" "$flavor" "$scratch/ghcr-$flavor.xml" "$tool" > /dev/null
+    "$tool" gen-compose --xml "$(ask fleet "$py" "$flavor")" \
+      --xml "$scratch/ghcr-$flavor.xml" --output-dir "$scratch/ghcr-$flavor" > /dev/null \
+      || fail "qemu-tool does not read the $flavor fleet with the ghcr.io overlay"
+    if grep -q 'docker\.io/sbates130272/' "$scratch/ghcr-$flavor/docker-compose.yml"; then
+      fail "the $flavor stack still names an image of ours on Docker Hub"
+    fi
+    grep -q 'ghcr\.io/sbates130272/' "$scratch/ghcr-$flavor/docker-compose.yml" \
+      || fail "the $flavor stack names nothing on ghcr.io"
+  done
+  echo "shipped fleets, with the ghcr.io overlay: no image of ours on Docker Hub"
 else
   # Before qemu-tool 4, deprecated: the containers build the tree the
   # action places for them. These are the lines gen-compose renders into

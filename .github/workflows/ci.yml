@@ -46,9 +46,22 @@ jobs:
           shellcheck tests/*.sh scripts/*.sh
 
       # Checks every `with:` key of the `uses: ./` steps below against
-      # action.yml, as well as the workflows themselves.
+      # action.yml, as well as the workflows themselves. The release binary,
+      # by its checksum, and not the image: that one is on Docker Hub only,
+      # which has refused the runners' anonymous pulls.
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  # pre-commit: ignore
+        run: |
+          set -eu
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
+          "$RUNNER_TEMP/actionlint/actionlint" -color
 
       # The workflows and action.yml, read for what a workflow can leak or
       # be made to run. --offline: nothing is looked up, so no token.
@@ -126,12 +139,15 @@ jobs:
         run: '[ "$OUTCOME" = failure ]'
 
   # No guest: this is the root, no-sudo, no-docker path of install and of
-  # host setup, in an image the action knows nothing about.
+  # host setup, in an image the action knows nothing about. The official
+  # Python image, from its copy on ECR Public: the same image by digest as
+  # Docker Hub's, which has refused the runners' anonymous pulls, and ghcr.io
+  # has none.
   container:
     name: install and command, in a container job
     runs-on: ubuntu-latest
     container:
-      image: python:3.12-slim
+      image: public.ecr.aws/docker/library/python:3.12-slim
       options: >-
         -v /var/lib/qemu-tool:/var/lib/qemu-tool
     steps:
@@ -272,6 +288,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # The fleet qemu-tool ships names its images on Docker Hub, which has
+      # refused the runners' anonymous pulls (401 and 429 from its token
+      # service). The same images, by digest, are on ghcr.io. The overlay
+      # written here names them there: read from the fleet of the qemu-tool
+      # just installed, so that a release with newer images is followed.
+      # Every job below that boots a shipped fleet does the same.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       # One guest: four vCPUs is the RDMA driver's floor and a hosted runner
       # has four cores. Cut down by an overlay file, which is how a caller
       # with a fleet change of their own would do it.
@@ -279,7 +309,9 @@ jobs:
         id: fleet
         uses: ./
         with:
-          xml-overlay: examples/overlay-one-guest.xml
+          xml-overlay: |
+            examples/overlay-one-guest.xml
+            ghcr-overlay.xml
           wait-for: rdma
           # The opt-in inputs, on one guest. boot-own below leaves them all
           # at their defaults.
@@ -537,12 +569,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       # -F: perftest's CPU-frequency calibration is noisy on a busy host,
       # and without it a run that moved every byte can still exit 1.
       - name: up, and RDMA from the second guest to the first
         id: fleet
         uses: ./
         with:
+          xml-overlay: ghcr-overlay.xml
           vm-count: 2
           wait-for: rdma
           gpu: required
@@ -689,11 +731,21 @@ jobs:
             /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py storage ghcr-overlay.xml
+
       - name: up
         id: fleet
         uses: ./
         with:
           flavor: storage
+          xml-overlay: ghcr-overlay.xml
           wait-for: rdma
           diagnostics: true
           stack-timeout: 1800
@@ -779,7 +831,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
-      image: docker.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
+      image: ghcr.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
       options: >-
         --device /dev/kvm
         --pid=host
@@ -790,12 +842,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       - name: up
         id: fleet
         uses: ./
         with:
           stack-name: boxed
-          xml-overlay: examples/overlay-one-guest.xml
+          xml-overlay: |
+            examples/overlay-one-guest.xml
+            ghcr-overlay.xml
           run-as: 1000
           wait-for: rdma
           gpu: required
@@ -936,7 +999,7 @@ jobs:
             release: 7.2.6-dmabuf5
             url: ''
             sha256: ''
-            ref: docker.io/sbates130272/batesste-ci-images-linux-golden-kernel:7.2.6-dmabuf5-b1@sha256:24bac936562c72081ecfbc865225012715ff351acb21de3d53bad3aa8b843e1e  # pre-commit: ignore
+            ref: ghcr.io/sbates130272/batesste-ci-images-linux-golden-kernel:7.2.6-dmabuf5-b1@sha256:24bac936562c72081ecfbc865225012715ff351acb21de3d53bad3aa8b843e1e  # pre-commit: ignore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -950,12 +1013,23 @@ jobs:
             /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # As in boot: the shipped fleet's images, from ghcr.io.
+      - name: install
+        uses: ./
+        with:
+          operation: install
+
+      - name: The shipped fleet's images, from ghcr.io
+        run: tests/ghcr-overlay.py default ghcr-overlay.xml
+
       - name: up
         id: fleet
         uses: ./
         with:
           stack-name: kernel
-          xml-overlay: examples/overlay-one-guest.xml
+          xml-overlay: |
+            examples/overlay-one-guest.xml
+            ghcr-overlay.xml
           kernel-url: ${{ matrix.url }}
           kernel-sha256: ${{ matrix.sha256 }}
           kernel-ref: ${{ matrix.ref }}
