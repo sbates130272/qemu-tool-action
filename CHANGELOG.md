@@ -50,6 +50,8 @@ did, with a warning.
   and `test -w`, and that image's `test`, from uutils coreutils, does not
   count the supplementary group the account has `/dev/kvm` by. The action
   now opens the device to find out.
+- A download of `oras` that stalls is tried again, three times in all,
+  where one stalled read failed the step with `cannot download oras`.
 
 ## [2.4.0] - 2026-12-08
 

@@ -950,6 +950,44 @@ class TestOperation(unittest.TestCase):
         self.assertIn("qemu-tool-ref", str(caught.exception))
 
 
+class Fetch(unittest.TestCase):
+    """The download of oras: one stalled read does not cost the job."""
+
+    URL = "https://example.com/oras.tar.gz"
+
+    def opened(self, *answers):
+        return mock.patch.object(qta.urllib.request, "urlopen",
+                                 side_effect=list(answers))
+
+    def test_a_stalled_download_is_tried_again(self):
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.return_value = b"the file"
+        stalled = TimeoutError("The read operation timed out")
+        with self.opened(stalled, answer) as opened, \
+                mock.patch.object(qta.time, "sleep"), \
+                mock.patch.object(qta, "say") as said:
+            self.assertEqual(qta._fetch(self.URL), b"the file")
+        self.assertEqual(opened.call_count, 2)
+        self.assertIn("trying again", said.call_args.args[0])
+
+    def test_three_times_and_no_more(self):
+        with self.opened(*[TimeoutError("stalled")] * 3) as opened, \
+                mock.patch.object(qta.time, "sleep"), \
+                mock.patch.object(qta, "say"), \
+                self.assertRaises(OSError):
+            qta._fetch(self.URL)
+        self.assertEqual(opened.call_count, 3)
+
+    def test_an_answer_that_will_not_change_is_not_asked_for_twice(self):
+        missing = qta.urllib.error.HTTPError(self.URL, 404, "Not Found",
+                                             None, None)
+        with self.opened(missing) as opened, \
+                mock.patch.object(qta.time, "sleep"), \
+                self.assertRaises(OSError):
+            qta._fetch(self.URL)
+        self.assertEqual(opened.call_count, 1)
+
+
 class RunAs(unittest.TestCase):
     def test_nothing_asked_for_or_the_jobs_own_uid_is_nobody(self):
         with mock.patch.dict(os.environ, {}, clear=True):

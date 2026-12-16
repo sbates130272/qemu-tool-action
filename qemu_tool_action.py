@@ -28,6 +28,7 @@ import tarfile
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -760,9 +761,25 @@ def oras_version() -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def _fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310
-        return response.read()
+def _fetch(url: str, attempts: int = 3) -> bytes:
+    """Download a file, again when the connection stalls or drops.
+
+    A release download from GitHub stalls now and then, and one stalled
+    read should not cost the job. An answer that will not change, a 404 for
+    a version that does not exist, is not asked for twice.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
+                return response.read()
+        except OSError as exc:  # URLError, HTTPError and timeouts
+            settled = (isinstance(exc, urllib.error.HTTPError)
+                       and exc.code < 500 and exc.code != 429)
+            if settled or attempt == attempts:
+                raise
+            say(f"{url}: {exc}; trying again")
+            time.sleep(2 * attempt)
+    raise AssertionError("unreachable")
 
 
 def setup_oras(base: Path) -> None:
