@@ -7,7 +7,7 @@
   Every element is one qemu-tool documents in the fleet it ships,
   qemu/stacks/rocm-golden.xml in the qemu-minimal repository. A fleet XML
   is tied to the qemu-tool that reads it: an element a version does not
-  know is refused by name. This file reads on qemu-tool 2.1 and on 3.x.
+  know is refused by name. This file reads on qemu-tool 4.x.
 -->
 <fleet xmlns="http://qemu-tool/fleet/1.0">
 
@@ -16,16 +16,20 @@
 
   <!-- The container images of QEMU and of the device servers. The three
        are one build and have to stay one: QEMU and the servers speak
-       vfio-user to each other. These are the ones qemu-tool 2.1.0 ships. -->
-  <qemu-ref>docker.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-sbates-fork:20261112.gdca6903-qemu.4cb9698-vfu.3719c3a</qemu-ref>
-  <ernic-ref>docker.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic-sbates-fork:20261112.gdca6903-ernic.90434a2-vfu.3719c3a</ernic-ref>
-  <rocjitsu-ref>docker.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:20261112.gdca6903-rocjitsu.50be05a</rocjitsu-ref>
+       vfio-user to each other. These are the ones qemu-tool 4.0.0 ships. -->
+  <qemu-ref>docker.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c</qemu-ref>
+  <ernic-ref>docker.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic:20261209.gf1eefd7-ernic.2bf1d19-vfu.9d0916c</ernic-ref>
+  <rocjitsu-ref>docker.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:20261209.gf1eefd7-rocjitsu.c1beef0</rocjitsu-ref>
+
+  <!-- Let a guest's NIC reach its GPU's memory, on the peer-mmio QEMU
+       above. Without it RDMA on a GPU buffer fails at its first request. -->
+  <vm-peer-mmio>true</vm-peer-mmio>
 
   <!-- The guest image, pulled with oras. A fixed tag: one that moves, such
        as "latest", is refused. An image published with `qemu-tool
        publish-qcow` carries its own SSH key; for any other, give the
        action ssh-key-file and ssh-user. -->
-  <backing-ref>docker.io/sbates130272/qemu-tool-rocm-golden:20261119.g2aea67d</backing-ref>
+  <backing-ref>docker.io/sbates130272/qemu-tool-qcow-images:rocm-golden-20261215.g22926c9</backing-ref>
 
   <!-- Devices per guest. At least one NIC and one GPU; the rest is optional. -->
   <ernic-per-vm>1</ernic-per-vm>

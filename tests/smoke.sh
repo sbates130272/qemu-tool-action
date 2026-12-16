@@ -47,31 +47,74 @@ case "$asked" in
   [0-9]*) [ "$version" = "qemu-tool $asked" ] || fail "asked for $asked, got '$version'" ;;
 esac
 
-# Every flavor this qemu-tool ships: its fleet takes the action's overlay,
-# renders, and yields an inventory the action can read.
-python3 "$here/tests/render_flavors.py" "$tool" "$py" "$scratch/render" \
-  "$here/examples/fleet-minimal.xml" "$here/examples/fleet-baked.xml"
-
-# What the stack's containers do with the tree the action places for them.
-# These are the lines gen-compose renders into each qemu service, run here
-# against that tree; the version they produce has to be the runner's.
-python3 - "$here" "$py" "$scratch/stack" <<'EOF'
+# What the stack's containers run is one of two things, and which is asked
+# of the package, as the action asks it.
+ask() {
+  python3 - "$here" "$@" <<'EOF'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import qemu_tool_action as qta
-print("placed", qta.container_source(sys.argv[2], Path(sys.argv[3]))[0])
+if sys.argv[2] == "mounts":
+    print("yes" if qta.mounts_package(sys.argv[3]) else "no")
+elif sys.argv[2] == "env":
+    print(" ".join(f"{k}={v}" for k, v in
+                   qta.stack_tool_env(Path(sys.argv[3])).items()))
+else:
+    print("placed", qta.container_source(sys.argv[3], Path(sys.argv[4]))[0])
 EOF
-[ -f "$scratch/stack/qemu/pyproject.toml" ] || fail "no source tree was placed"
-cp -r "$scratch/stack/qemu" "$scratch/qemu-tool-build"
-rm -rf "$scratch/qemu-tool-build/build" "$scratch"/qemu-tool-build/*.egg-info
-python3 -m venv "$scratch/qemu-tool-venv"
-"$scratch/qemu-tool-venv/bin/pip" install -q setuptools wheel
-"$scratch/qemu-tool-venv/bin/pip" install -q --no-build-isolation -e "$scratch/qemu-tool-build"
-inside=$(cd / && "$scratch/qemu-tool-venv/bin/qemu-tool" --version)
-[ "$inside" = "$version" ] || fail "containers would run '$inside', the runner has '$version'"
-(cd / && "$scratch/qemu-tool-venv/bin/qemu-tool" run-vm --vm-name smoke --dry-run --no-kvm) > /dev/null \
-  || fail "the placed tree cannot run-vm"
-echo "containers would run: $inside"
+}
+mounts=$(ask mounts "$py")
+case "$version" in
+  "qemu-tool 2."*|"qemu-tool 3."*) [ "$mounts" = no ] || fail "$version mounts its package" ;;
+  "qemu-tool 4."*) [ "$mounts" = yes ] || fail "$version does not mount its package" ;;
+esac
+
+# Every flavor this qemu-tool ships: its fleet takes the action's overlay,
+# renders, and yields an inventory the action can read. The repository's
+# examples too, on the qemu-tool they are written for: 4 and later.
+examples=()
+[ "$mounts" = no ] || examples=("$here/examples/fleet-minimal.xml" "$here/examples/fleet-baked.xml")
+python3 "$here/tests/render_flavors.py" "$tool" "$py" "$scratch/render" \
+  ${examples[@]+"${examples[@]}"}
+
+if [ "$mounts" = yes ]; then
+  # qemu-tool 4 and later: quick-start copies its package into the stack
+  # directory, compose is told where by QEMU_TOOL_PKG, and each container
+  # runs it from the mount with the image's python3 and nothing installed.
+  # The same here: the copy, the variable the action gives `command`, and
+  # the entrypoint's line, under the runner's python3 and not the venv's.
+  grep -q 'QEMU_TOOL_PKG' "$scratch/render/default/docker-compose.yml" \
+    || fail "the rendered stack does not read QEMU_TOOL_PKG"
+  package=$("$py" -c 'import qemu_tool, pathlib; print(pathlib.Path(qemu_tool.__file__).resolve().parent)')
+  mkdir -p "$scratch/stack/qemu-tool"
+  cp -r "$package" "$scratch/stack/qemu-tool/qemu_tool"
+  named=$(ask env "$scratch/stack")
+  [ "$named" = "QEMU_TOOL_PKG=$scratch/stack/qemu-tool/qemu_tool" ] \
+    || fail "command would be given '$named'"
+  (cd / && PYTHONPATH="$scratch/stack/qemu-tool" PYTHONDONTWRITEBYTECODE=1 \
+     python3 -m qemu_tool run-vm --vm-name smoke --dry-run --no-kvm) > /dev/null \
+    || fail "the mounted package cannot run-vm"
+  echo "containers would mount: $version"
+else
+  # Before qemu-tool 4, deprecated: the containers build the tree the
+  # action places for them. These are the lines gen-compose renders into
+  # each qemu service, run here against that tree; the version they produce
+  # has to be the runner's.
+  ask place "$py" "$scratch/stack"
+  [ -f "$scratch/stack/qemu/pyproject.toml" ] || fail "no source tree was placed"
+  named=$(ask env "$scratch/stack")
+  [ "$named" = "QEMU_TOOL_SRC=$scratch/stack" ] || fail "command would be given '$named'"
+  cp -r "$scratch/stack/qemu" "$scratch/qemu-tool-build"
+  rm -rf "$scratch/qemu-tool-build/build" "$scratch"/qemu-tool-build/*.egg-info
+  python3 -m venv "$scratch/qemu-tool-venv"
+  "$scratch/qemu-tool-venv/bin/pip" install -q setuptools wheel
+  "$scratch/qemu-tool-venv/bin/pip" install -q --no-build-isolation -e "$scratch/qemu-tool-build"
+  inside=$(cd / && "$scratch/qemu-tool-venv/bin/qemu-tool" --version)
+  [ "$inside" = "$version" ] || fail "containers would run '$inside', the runner has '$version'"
+  (cd / && "$scratch/qemu-tool-venv/bin/qemu-tool" run-vm --vm-name smoke --dry-run --no-kvm) > /dev/null \
+    || fail "the placed tree cannot run-vm"
+  echo "containers would run: $inside"
+fi
 
 echo "smoke OK"

@@ -26,15 +26,15 @@ inputs:
   # One of qemu-tool-version, qemu-tool-ref and qemu-tool-source.
   qemu-tool-version:
     description: >-
-      A release of qemu-tool from PyPI: a version (2.1.0), a pip specifier
-      or "latest". Default, when none of the three is given: ">=2.1,<4",
-      the newest 2.x or 3.x release. qemu-tool 3 refuses ten fleet XML
-      elements that 2.x read; see "From qemu-tool 2.x to 3.x" in the README.
+      A release of qemu-tool from PyPI: a version (4.0.0), a pip specifier
+      or "latest". Default, when none of the three is given: ">=4.0,<5",
+      the newest 4.x release. A 2.x or 3.x release still works when named
+      and is deprecated; see "From qemu-tool 3.x to 4.x" in the README.
     required: false
   qemu-tool-ref:
     description: >-
       A tag, a branch or a full commit SHA of the qemu-minimal repository
-      to install qemu-tool from instead of PyPI, e.g. v2.1.0 or a SHA. Gives
+      to install qemu-tool from instead of PyPI, e.g. v4.0.0 or a SHA. Gives
       what is not released yet, and pins exactly. Not together with
       qemu-tool-version or qemu-tool-source.
     required: false
@@ -49,9 +49,12 @@ inputs:
     required: false
   container-qemu-tool:
     description: >-
-      Which qemu-tool the stack's own containers run. runner (default): the
-      one installed on the runner, so the two always agree. pypi: whatever
-      PyPI's latest release is, which is what qemu-tool does by itself.
+      Deprecated, and without effect on qemu-tool 4.0.0 and later, whose
+      containers mount the runner's qemu-tool and install nothing. Before
+      4.0.0: which qemu-tool the stack's own containers run. runner
+      (default): the one installed on the runner, so the two always agree.
+      pypi: whatever PyPI's latest release is, which is what qemu-tool does
+      by itself.
     required: false
     default: runner
   install:
@@ -136,6 +139,13 @@ inputs:
       In place of kernel-url: a directory on the runner, relative to the
       workspace, holding the linux-image and linux-headers .deb files of a
       kernel this job built. Needs kernel-release.
+    required: false
+  kernel-ref:
+    description: >-
+      In place of kernel-url: an OCI artifact of kernel packages, by digest
+      (registry/repo[:tag]@sha256:...; the digest is required), pulled with
+      oras on the runner. Needs kernel-release. Needs qemu-tool 4.0.0 or
+      later.
     required: false
   kernel-release:
     description: >-

@@ -473,7 +473,7 @@ def install_source(base: Path) -> dict:
         clean_copy(path, staged)
         return {"kind": "source", "spec": [str(staged)], "sha": "",
                 "checkout": "", "label": f"source {path}"}
-    version = version or ">=2.1,<4"
+    version = version or ">=4.0,<5"
     if version == "latest":
         spec = "qemu-tool"
     elif version[0].isdigit():
@@ -583,7 +583,8 @@ def install_qemu_tool(base: Path) -> dict[str, str]:
     say(f"qemu-tool {version_text}{where} at {tool}")
     if version_text[0].isdigit() and int(version_text.split(".")[0]) < 2:
         raise Failure(f"qemu-tool {version_text} is a 1.x release; this "
-                      "version of the action drives 2.x and 3.x. Use "
+                      "version of the action drives 4.x, and 2.x and 3.x "
+                      "for as long as they are deprecated. Use "
                       "sbates130272/qemu-tool-action@v1 for 1.x.")
     set_output("qemu-tool-version", version_text)
     set_output("qemu-tool-path", tool)
@@ -595,13 +596,49 @@ def install_qemu_tool(base: Path) -> dict[str, str]:
             else ""}
 
 
-# What the stack's own containers run. Every qemu container starts by
-# installing qemu-tool: from a source tree at /qemu-tool-src/qemu when the
-# stack directory, which quick-start mounts there, holds one, else the
-# latest release from PyPI, whatever the runner has. A compose file rendered
-# by one version and executed by another is how a fleet breaks on the day a
-# release changes run-vm's command line, so the runner's own installed
-# package is put there, as a tree the container's install accepts.
+# What the stack's own containers run.
+#
+# qemu-tool 4 and later: the qemu_tool package of the qemu-tool that starts
+# the stack, mounted. quick-start copies it into the stack directory and
+# names it to compose as QEMU_TOOL_PKG; nothing is installed in a container
+# and there is nothing for the action to place.
+#
+# Before 4, deprecated: every qemu container starts by installing qemu-tool,
+# from a source tree at /qemu-tool-src/qemu when the stack directory, which
+# quick-start mounts there (QEMU_TOOL_SRC), holds one, else the latest
+# release from PyPI, whatever the runner has. A compose file rendered by one
+# version and executed by another is how a fleet breaks on the day a release
+# changes run-vm's command line, so the runner's own installed package is
+# put there, as a tree the container's install accepts.
+
+_MOUNTS_PACKAGE = """import qemu_tool.compose
+print(hasattr(qemu_tool.compose, "tool_package"))
+"""
+
+
+def mounts_package(python: str) -> bool:
+    """Does this qemu-tool mount its package into the stack's containers?
+
+    Asked of the package, not read off its version: an unreleased commit
+    carries the version of the release before it.
+    """
+    known = quiet([python, "-c", _MOUNTS_PACKAGE])
+    return known.returncode == 0 and known.stdout.strip() == "True"
+
+
+def stack_tool_env(stack_dir: Path) -> dict[str, str]:
+    """The variable that tells compose where this stack's qemu-tool is.
+
+    The package quick-start copied into the stack directory (qemu-tool 4),
+    else the tree the action placed there (before 4), else nothing.
+    """
+    staged = stack_dir / "qemu-tool" / "qemu_tool"
+    if (staged / "__init__.py").is_file():
+        return {"QEMU_TOOL_PKG": str(staged)}
+    if (stack_dir / "qemu" / "pyproject.toml").is_file():
+        return {"QEMU_TOOL_SRC": str(stack_dir)}
+    return {}
+
 
 _PACKAGE_INFO = """import json
 from importlib import metadata
@@ -818,7 +855,13 @@ def overlay_elements() -> dict[str, str]:
 _KERNEL_INPUTS = (("kernel-url", "bake-kernel-url"),
                   ("kernel-sha256", "bake-kernel-sha256"),
                   ("kernel-debs", "bake-kernel-debs"),
+                  ("kernel-ref", "bake-kernel-ref"),
                   ("kernel-release", "bake-kernel-release"))
+# A kernel artifact's ref, as qemu-tool 4.0.0 reads one (KERNEL_REF_FORM in
+# its config.py): a registry, a repository under it, an optional tag, and
+# the digest, which is what is pulled.
+_KERNEL_REF = (r"[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+"
+               r"(:[A-Za-z0-9_][A-Za-z0-9._-]*)?@sha256:[0-9a-f]{64}")
 # What quick-start needs on PATH to install a kernel: it boots the guest
 # image once on the runner, outside the stack's containers.
 APT_FOR_KERNEL = {"qemu-system-x86_64": "qemu-system-x86"}
@@ -834,17 +877,18 @@ def kernel_elements(against: Path | None = None) -> dict[str, str]:
     given = {name: inp(name) for name, _ in _KERNEL_INPUTS}
     if not any(given.values()):
         return {}
-    url, sha, debs, release = (given[name] for name, _ in _KERNEL_INPUTS)
-    if url and debs:
-        raise Failure("kernel-url and kernel-debs each name the kernel to "
-                      "install; give one")
-    if not (url or debs):
+    url, sha, debs, ref, release = (given[name] for name, _ in _KERNEL_INPUTS)
+    if sum(map(bool, (url, debs, ref))) > 1:
+        raise Failure("kernel-url, kernel-debs and kernel-ref each name the "
+                      "kernel to install; give one")
+    if not (url or debs or ref):
         raise Failure("kernel-sha256 and kernel-release describe a kernel, "
-                      "and neither kernel-url nor kernel-debs names one")
+                      "and none of kernel-url, kernel-debs and kernel-ref "
+                      "names one")
     if not release:
-        raise Failure("kernel-release is needed with kernel-url or "
-                      "kernel-debs: the `uname -r` the kernel boots as, "
-                      "e.g. 7.2.6-dmabuf")
+        raise Failure("kernel-release is needed with kernel-url, "
+                      "kernel-debs or kernel-ref: the `uname -r` the kernel "
+                      "boots as, e.g. 7.2.6-dmabuf")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+_~-]*", release):
         raise Failure(f"kernel-release is not a kernel release: {release!r}")
     if url:
@@ -856,6 +900,15 @@ def kernel_elements(against: Path | None = None) -> dict[str, str]:
                           "sha256 as 64 lower-case hexadecimal digits: a "
                           "downloaded kernel is installed only after its "
                           "checksum has been checked")
+    elif ref:
+        if sha:
+            raise Failure("kernel-sha256 goes with kernel-url; kernel-ref "
+                          "is pinned by its digest")
+        if not re.fullmatch(_KERNEL_REF, ref):
+            raise Failure("kernel-ref is an OCI artifact by digest, "
+                          "registry/repo[:tag]@sha256:<64 lower-case "
+                          "hexadecimal digits>; the registry and the digest "
+                          f"are required: {ref!r}")
     else:
         if sha:
             raise Failure("kernel-sha256 goes with kernel-url; a directory "
@@ -871,12 +924,14 @@ def kernel_elements(against: Path | None = None) -> dict[str, str]:
             if given[name]}
 
 
-_KERNEL_KNOWN = """from qemu_tool.fleet_xml import KNOWN_ELEMENTS
-print("bake-kernel-url" in KNOWN_ELEMENTS)
+_KERNEL_KNOWN = """import sys
+from qemu_tool.fleet_xml import KNOWN_ELEMENTS
+print(sys.argv[1] in KNOWN_ELEMENTS)
 """
 
 
-def kernel_checkout(tool: dict, base: Path) -> Path:
+def kernel_checkout(tool: dict, base: Path,
+                    kernel: dict[str, str] | None = None) -> Path:
     """The qemu-minimal checkout whose playbook installs the kernel.
 
     qemu-tool as installed carries no playbook. With qemu-tool-ref the
@@ -884,11 +939,14 @@ def kernel_checkout(tool: dict, base: Path) -> Path:
     tree the source is in; otherwise the tag of the installed release is
     fetched, so that the playbook is the one that release was tested with.
     """
-    known = quiet([tool["python"], "-c", _KERNEL_KNOWN])
+    by_ref = "bake-kernel-ref" in (kernel or {})
+    need = "bake-kernel-ref" if by_ref else "bake-kernel-url"
+    known = quiet([tool["python"], "-c", _KERNEL_KNOWN, need])
     if known.returncode != 0 or known.stdout.strip() != "True":
         raise Failure(f"qemu-tool {tool['version']} cannot install a kernel "
-                      "into the guests: it has no <bake-kernel-url>. Use "
-                      "3.1.0 or later, or qemu-tool-ref.")
+                      f"into the guests: it has no <{need}>. Use "
+                      f"{'4.0.0' if by_ref else '3.1.0'} or later, or "
+                      "qemu-tool-ref.")
     return playbook_checkout(tool, base, "vm-rocm-golden.yml")
 
 
@@ -2209,7 +2267,7 @@ def op_up(base: Path) -> None:
     checkout = None
     if kernel:
         with group("Prepare to install the kernel"):
-            checkout = kernel_checkout(tool, base)
+            checkout = kernel_checkout(tool, base, kernel)
             say(f"kernel {kernel['bake-kernel-release']} will be installed "
                 f"by the playbook in {checkout}")
             if flag("setup-host", True):
@@ -2274,21 +2332,38 @@ def op_up(base: Path) -> None:
             host_sizing = flag("size-from-host") and not sized_by_caller(elements)
         say("guest size: " + ("derived from this runner" if host_sizing
                               else "as the fleet XML has it"))
-        placed, package = container_source(tool["python"], stack_dir)
-        if containers == "pypi":
-            shutil.rmtree(stack_dir / "qemu", ignore_errors=True)
-            say("the stack's containers will install qemu-tool from PyPI")
+        if mounts_package(tool["python"]):
+            if containers == "pypi":
+                warn("container-qemu-tool: pypi has no effect on qemu-tool "
+                     f"{tool['version']}: from 4.0.0 the stack's containers "
+                     "mount the runner's qemu-tool and install nothing. "
+                     "The input is deprecated.")
+            say("the stack's containers will mount this qemu-tool "
+                f"({tool['version']})")
         else:
-            say(f"the stack's containers will run this qemu-tool ({placed})")
-        found = checkout_above(package, action_dir)
-        if (found is not None and found != package.parent.parent
-                and checkout is None):
-            # quick-start will find it too and hand the containers its
-            # qemu/ instead, whatever was installed or asked for.
-            warn(f"work-dir, or the qemu-tool on PATH, is inside the "
-                 f"qemu-minimal checkout at {found}. quick-start gives the "
-                 f"stack's containers {found}/qemu, not the qemu-tool "
-                 "installed. Keep work-dir outside the checkout.")
+            warn(f"qemu-tool {tool['version']} is older than 4.0.0. Its "
+                 "stack's containers install qemu-tool when they start, "
+                 "from a tree this action places for them (QEMU_TOOL_SRC). "
+                 "Driving such a release is deprecated and will end with "
+                 "the next major version of this action; use qemu-tool "
+                 "4.0.0 or later, which is the default.")
+            placed, package = container_source(tool["python"], stack_dir)
+            if containers == "pypi":
+                shutil.rmtree(stack_dir / "qemu", ignore_errors=True)
+                say("the stack's containers will install qemu-tool from PyPI")
+            else:
+                say("the stack's containers will run this qemu-tool "
+                    f"({placed})")
+            found = checkout_above(package, action_dir)
+            if (found is not None and found != package.parent.parent
+                    and checkout is None):
+                # quick-start will find it too and hand the containers its
+                # qemu/ instead, whatever was installed or asked for.
+                warn(f"work-dir, or the qemu-tool on PATH, is inside the "
+                     f"qemu-minimal checkout at {found}. quick-start gives "
+                     f"the stack's containers {found}/qemu, not the "
+                     "qemu-tool installed. Keep work-dir outside the "
+                     "checkout.")
         # quick-start re-reads every overlay it ever generated here, and
         # only ever rewrites this one: an earlier fleet's login would
         # outlive it. It is written again when the image names an account.
@@ -2479,19 +2554,21 @@ def op_test() -> None:
 def command_env() -> dict[str, str]:
     """The environment of `operation: command`.
 
-    quick-start starts the stack with QEMU_TOOL_SRC on the stack directory,
-    where the action placed the runner's qemu-tool. A `compose up` given
-    here gets the same, or its containers would install qemu-tool from PyPI.
+    quick-start starts the stack with the qemu-tool in the stack directory:
+    the package it copied there (QEMU_TOOL_PKG), or before qemu-tool 4 the
+    tree the action placed (QEMU_TOOL_SRC). A `compose up` given here gets
+    the same. Without it, qemu-tool 4 would mount the package it is running
+    from, which the docker daemon cannot see from a container job, and an
+    older one's containers would install qemu-tool from PyPI. A variable
+    the caller set is the caller's.
     """
     env = dict(os.environ)
-    if "QEMU_TOOL_SRC" in env:
-        return env
     try:
         stack_dir = Path(load_state().get("stack_dir", ""))
     except (Failure, OSError, ValueError):
         return env
-    if (stack_dir / "qemu" / "pyproject.toml").is_file():
-        env["QEMU_TOOL_SRC"] = str(stack_dir)
+    for name, value in stack_tool_env(stack_dir).items():
+        env.setdefault(name, value)
     return env
 
 
@@ -2822,8 +2899,9 @@ def compose_config(state: dict, target: Path) -> str | None:
         command += ["--images", state["images_dir"]]
     if state.get("metrics"):
         command += ["--profile", "metrics"]
-    # quick-start starts the stack with the source mount on the stack itself.
-    env = dict(os.environ, QEMU_TOOL_SRC=str(stack_dir))
+    # quick-start starts the stack with the qemu-tool in the stack itself.
+    env = dict(os.environ, **(stack_tool_env(stack_dir)
+                              or {"QEMU_TOOL_SRC": str(stack_dir)}))
     got = bounded(command + ["config"], 60, env=env)
     if got.returncode != 0 or not got.stdout.strip():
         return (f"compose-config.yml: `qemu-tool compose config` "

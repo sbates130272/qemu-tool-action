@@ -202,6 +202,24 @@ class Kernel(unittest.TestCase):
                 "bake-kernel-debs": str(debs.resolve()),
                 "bake-kernel-release": "7.2.6-x"})
 
+    def test_a_ref_needs_its_digest(self):
+        ref = "docker.io/r/k:7.2.6-b1@sha256:" + "a" * 64
+        with inputs(kernel_ref=ref, kernel_release="7.2.6-dmabuf5"):
+            self.assertEqual(qta.kernel_elements(), {
+                "bake-kernel-ref": ref,
+                "bake-kernel-release": "7.2.6-dmabuf5"})
+        for case in (dict(kernel_ref="docker.io/r/k:7.2.6-b1"),
+                     # As qemu-tool reads one: a registry, and lower case.
+                     dict(kernel_ref="k@sha256:" + "a" * 64),
+                     dict(kernel_ref="docker.io/R/k@sha256:" + "a" * 64),
+                     dict(kernel_ref="docker.io/r/k@sha256:" + "A" * 64),
+                     dict(kernel_ref=ref, kernel_url=URL, kernel_sha256=SHA),
+                     dict(kernel_ref=ref, kernel_sha256=SHA)):
+            with self.subTest(case=case), \
+                    inputs(kernel_release="7.2.6-x", **case), \
+                    self.assertRaises(qta.Failure):
+                qta.kernel_elements()
+
     def test_each_mistake_is_refused_before_anything_is_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             cases = (
@@ -303,7 +321,7 @@ class InstallSource(unittest.TestCase):
         self.addCleanup(clear.stop)
 
     def test_pypi_forms(self):
-        for given, want in (("", "qemu-tool>=2.1,<4"), ("latest", "qemu-tool"),
+        for given, want in (("", "qemu-tool>=4.0,<5"), ("latest", "qemu-tool"),
                             ("2.1.0", "qemu-tool==2.1.0"),
                             ("~=2.1", "qemu-tool~=2.1")):
             with inputs(qemu_tool_version=given):
@@ -482,12 +500,13 @@ class Fleet(unittest.TestCase):
         root = Path(qta.__file__).parent
         with mock.patch.dict(os.environ, {}, clear=True):
             spec = qta.install_source(Path("/nonexistent"))["spec"][0]
-        self.assertEqual(spec, "qemu-tool>=2.1,<4")
+        self.assertEqual(spec, "qemu-tool>=4.0,<5")
         for name in ("README.md", "action.yml"):
             text = (root / name).read_text()
-            self.assertIn(">=2.1,<4", text, name)
-            self.assertNotIn(">=2.1,<3", text, name)
-        self.assertIn("`>=2.1,<4`", (root / "CHANGELOG.md").read_text())
+            self.assertIn(">=4.0,<5", text, name)
+            for stale in (">=2.1,<3", ">=2.1,<4", ">=2.1,<5"):
+                self.assertNotIn(stale, text, name)
+        self.assertIn("`>=4.0,<5`", (root / "CHANGELOG.md").read_text())
         # The README's badge is the range, as a URL carries it.
         from urllib.parse import quote
         badge = f"badge/qemu--tool-{quote(spec.removeprefix('qemu-tool'), safe='')}-"
@@ -763,8 +782,37 @@ class CommandEnv(unittest.TestCase):
             with mock.patch.dict(os.environ, dict(ambient, QEMU_TOOL_SRC="/mine"),
                                  clear=True):
                 self.assertEqual(qta.command_env()["QEMU_TOOL_SRC"], "/mine")
+            # qemu-tool 4: the package quick-start copied outranks a tree.
+            staged = stack / "qemu-tool" / "qemu_tool"
+            staged.mkdir(parents=True)
+            (staged / "__init__.py").write_text("")
+            with mock.patch.dict(os.environ, ambient, clear=True):
+                env = qta.command_env()
+                self.assertEqual(env["QEMU_TOOL_PKG"], str(staged))
+                self.assertNotIn("QEMU_TOOL_SRC", env)
+            with mock.patch.dict(os.environ, dict(ambient, QEMU_TOOL_PKG="/mine"),
+                                 clear=True):
+                self.assertEqual(qta.command_env()["QEMU_TOOL_PKG"], "/mine")
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertNotIn("QEMU_TOOL_SRC", qta.command_env())
+            self.assertNotIn("QEMU_TOOL_PKG", qta.command_env())
+
+    def test_the_package_mount_is_asked_of_the_package(self):
+        for done, want in ((mock.Mock(returncode=0, stdout="True\n"), True),
+                           (mock.Mock(returncode=0, stdout="False\n"), False),
+                           (mock.Mock(returncode=1, stdout=""), False)):
+            with mock.patch.object(qta, "quiet", return_value=done):
+                self.assertIs(qta.mounts_package("python3"), want)
+
+    def test_a_kernel_by_ref_needs_a_qemu_tool_that_knows_it(self):
+        no = mock.Mock(returncode=0, stdout="False\n")
+        with mock.patch.object(qta, "quiet", return_value=no) as asked, \
+                self.assertRaises(qta.Failure) as stop:
+            qta.kernel_checkout({"python": "python3", "version": "3.1.0"},
+                                Path("/nonexistent"),
+                                {"bake-kernel-ref": "r@sha256:" + "a" * 64})
+        self.assertEqual(asked.call_args.args[0][-1], "bake-kernel-ref")
+        self.assertIn("4.0.0 or later", str(stop.exception))
 
 
 FLEET_STATE = {"flavor": "default", "layers": ["/s/rocm-golden.xml", "/w/o.xml"],
