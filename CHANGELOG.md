@@ -7,10 +7,13 @@ that follow the newest matching release.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-16
+
 qemu-tool 4. The default moves to it, and qemu-tool 2.x and 3.x are
 deprecated. A workflow that names no qemu-tool gets 4.x; see "From
 qemu-tool 3.x to 4.x" in the README. One that pins 2.x or 3.x works as it
-did, with a warning.
+did, with a warning. A job that uses `run-as` in an Ubuntu 26.04 image
+should upgrade: 2.4.0 fails there.
 
 ### Added
 
@@ -379,7 +382,8 @@ that stays on `@v1` has to set `qemu-tool-version` to a 1.x release. See
 Initial release: a composite action wrapping the `qemu-tool` 1.x `gen-vm`,
 `run-vm`, `compose` and `gen-compose` subcommands.
 
-[Unreleased]: https://github.com/sbates130272/qemu-tool-action/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/sbates130272/qemu-tool-action/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/sbates130272/qemu-tool-action/compare/v2.1.0...v2.2.0
