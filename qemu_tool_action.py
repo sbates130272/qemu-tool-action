@@ -242,6 +242,14 @@ def sudo() -> list[str] | None:
     return None
 
 
+# Can an account open a file for reading and writing? Asked by opening it,
+# with the path as $1. Not `test -r FILE -a -w FILE`: the test(1) of Ubuntu
+# 26.04, from uutils coreutils 0.10, does not count supplementary groups,
+# which is how the run-as account has /dev/kvm, and says no of a file the
+# account opens without trouble.
+_CAN_OPEN = ["sh", "-c", ': 3<>"$1"', "sh"]
+
+
 def prepare_run_as() -> dict:
     """The run-as input: the account a root job runs qemu-tool as, or {}.
 
@@ -289,8 +297,7 @@ def prepare_run_as() -> dict:
     user = {"uid": uid, "gid": entry.pw_gid, "home": str(home),
             "name": entry.pw_name}
     if Path("/dev/kvm").exists() and quiet(
-            as_user(user) + ["test", "-r", "/dev/kvm", "-a", "-w",
-                             "/dev/kvm"]).returncode != 0:
+            as_user(user) + _CAN_OPEN + ["/dev/kvm"]).returncode != 0:
         raise Failure(f"run-as: uid {uid} cannot open /dev/kvm (group "
                       f"{os.stat('/dev/kvm').st_gid})")
     return user

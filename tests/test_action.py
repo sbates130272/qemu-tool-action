@@ -997,6 +997,19 @@ class RunAs(unittest.TestCase):
         self.assertIn(["usermod", "-aG", "kvmdev", "qemu-tool"], ran)
         self.assertEqual(qta.as_user(user)[:3], ["setpriv", "--reuid", "54321"])
 
+    def test_whether_it_can_open_kvm_is_asked_by_opening(self):
+        """Not of test(1): Ubuntu 26.04's ignores supplementary groups."""
+        self.assertNotIn("test", " ".join(qta._CAN_OPEN))
+        with tempfile.TemporaryDirectory() as tmp:
+            mine = Path(tmp) / "mine"
+            mine.write_text("kept")
+            self.assertEqual(qta.quiet(qta._CAN_OPEN + [mine]).returncode, 0)
+            self.assertEqual(mine.read_text(), "kept")
+            if os.geteuid() != 0:
+                mine.chmod(0o444)
+                self.assertNotEqual(
+                    qta.quiet(qta._CAN_OPEN + [mine]).returncode, 0)
+
     def test_the_account_is_handed_the_fleets_directories(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

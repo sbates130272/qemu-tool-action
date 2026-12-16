@@ -41,6 +41,14 @@ did, with a warning.
 - `container-qemu-tool`. It has no effect on qemu-tool 4, and `pypi` there
   is a warning.
 
+### Fixed
+
+- `run-as` in a job container on Ubuntu 26.04 failed with `uid N cannot
+  open /dev/kvm`. The account could open it. The action asked `test -r`
+  and `test -w`, and that image's `test`, from uutils coreutils, does not
+  count the supplementary group the account has `/dev/kvm` by. The action
+  now opens the device to find out.
+
 ## [2.4.0] - 2026-12-08
 
 qemu-tool's own tests of the fleet as an operation, a `command` that knows
